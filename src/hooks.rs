@@ -4,7 +4,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, KBDLLHOOKSTRUCT, HC_ACTION, WM_KEYDOWN, WM_SYSKEYDOWN,
     WM_LBUTTONDOWN, WM_RBUTTONDOWN, WM_MBUTTONDOWN,
 };
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_SHIFT};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, VK_SHIFT, VIRTUAL_KEY,
+    VK_BACK, VK_RETURN, VK_ESCAPE, VK_SPACE, VK_TAB,
+    VK_LEFT, VK_UP, VK_RIGHT, VK_DOWN, VK_HOME, VK_END,
+    VK_OEM_1, VK_OEM_PLUS, VK_OEM_COMMA, VK_OEM_MINUS, VK_OEM_PERIOD,
+    VK_OEM_2, VK_OEM_3, VK_OEM_4, VK_OEM_5, VK_OEM_6, VK_OEM_7,
+    VK_MULTIPLY, VK_ADD, VK_SUBTRACT, VK_DECIMAL, VK_DIVIDE,
+};
 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 
 pub unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -15,70 +22,74 @@ pub unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: L
         if msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN {
             if !*lock(&IS_CONVERTING) {
                 let mut buffer = lock(&TYPED_BUFFER);
-                let vk = kb.vkCode;
+                let vk = VIRTUAL_KEY(kb.vkCode as u16);
                 
                 // Перевіряємо Shift через WinAPI
                 let shift = GetAsyncKeyState(VK_SHIFT.0 as i32) < 0;
                 
                 match vk {
-                    0x08 => { 
+                    VK_BACK => { 
                         buffer.pop(); 
                         *lock(&LAST_CONVERSION) = None; // Скидаємо луп при редагуванні
-                    } // Backspace
-                    0x0D | 0x1B => { 
+                    }
+                    VK_RETURN | VK_ESCAPE => { 
                         buffer.clear(); 
                         *lock(&LAST_CONVERSION) = None; // Скидаємо луп при Enter/Esc
-                    } // Return | Escape
-                    0x20 => buffer.push(' '), // Space (не скидаємо луп, щоб можна було циклити після пробілу)
-                    0x09 => { 
-                        buffer.clear(); 
-                        *lock(&LAST_CONVERSION) = None; 
-                    } // Tab
-                    0x25 | 0x26 | 0x27 | 0x28 => { 
-                        buffer.clear(); 
-                        *lock(&LAST_CONVERSION) = None; 
-                    } // Arrows
-                    0x24 | 0x23 => { 
-                        buffer.clear(); 
-                        *lock(&LAST_CONVERSION) = None; 
-                    } // Home | End
-                    
-                    // A-Z
-                    v if (0x41..=0x5A).contains(&v) => {
-                        let c = (v as u8 as char).to_ascii_lowercase();
-                        buffer.push(if shift { c.to_ascii_uppercase() } else { c });
                     }
-                    
-                    // 0-9 (верхній ряд)
-                    v if (0x30..=0x39).contains(&v) => {
-                        let idx = (v - 0x30) as usize;
-                        let no_shift = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'];
-                        let with_shift = [')', '!', '@', '#', '$', '%', '^', '&', '*', '('];
-                        buffer.push(if shift { with_shift[idx] } else { no_shift[idx] });
+                    VK_SPACE => buffer.push(' '), // Не скидаємо луп, щоб можна було циклити після пробілу
+                    VK_TAB => { 
+                        buffer.clear(); 
+                        *lock(&LAST_CONVERSION) = None; 
+                    }
+                    VK_LEFT | VK_UP | VK_RIGHT | VK_DOWN => { 
+                        buffer.clear(); 
+                        *lock(&LAST_CONVERSION) = None; 
+                    }
+                    VK_HOME | VK_END => { 
+                        buffer.clear(); 
+                        *lock(&LAST_CONVERSION) = None; 
                     }
                     
                     // OEM Спеціальні символи
-                    0xBA => buffer.push(if shift { ':' } else { ';' }),
-                    0xBB => buffer.push(if shift { '+' } else { '=' }),
-                    0xBC => buffer.push(if shift { '<' } else { ',' }),
-                    0xBD => buffer.push(if shift { '_' } else { '-' }),
-                    0xBE => buffer.push(if shift { '>' } else { '.' }),
-                    0xBF => buffer.push(if shift { '?' } else { '/' }),
-                    0xC0 => buffer.push(if shift { '~' } else { '`' }),
-                    0xDB => buffer.push(if shift { '{' } else { '[' }),
-                    0xDC => buffer.push(if shift { '|' } else { '\\' }),
-                    0xDD => buffer.push(if shift { '}' } else { ']' }),
-                    0xDE => buffer.push(if shift { '"' } else { '\'' }),
+                    VK_OEM_1 => buffer.push(if shift { ':' } else { ';' }),
+                    VK_OEM_PLUS => buffer.push(if shift { '+' } else { '=' }),
+                    VK_OEM_COMMA => buffer.push(if shift { '<' } else { ',' }),
+                    VK_OEM_MINUS => buffer.push(if shift { '_' } else { '-' }),
+                    VK_OEM_PERIOD => buffer.push(if shift { '>' } else { '.' }),
+                    VK_OEM_2 => buffer.push(if shift { '?' } else { '/' }),
+                    VK_OEM_3 => buffer.push(if shift { '~' } else { '`' }),
+                    VK_OEM_4 => buffer.push(if shift { '{' } else { '[' }),
+                    VK_OEM_5 => buffer.push(if shift { '|' } else { '\\' }),
+                    VK_OEM_6 => buffer.push(if shift { '}' } else { ']' }),
+                    VK_OEM_7 => buffer.push(if shift { '"' } else { '\'' }),
                     
-                    // Numpad цифри
-                    0x60..=0x69 => buffer.push(((vk - 0x60) as u8 + b'0') as char),
-                    0x6A => buffer.push('*'),
-                    0x6B => buffer.push('+'),
-                    0x6D => buffer.push('-'),
-                    0x6E => buffer.push('.'),
-                    0x6F => buffer.push('/'),
+                    // Numpad оператори
+                    VK_MULTIPLY => buffer.push('*'),
+                    VK_ADD => buffer.push('+'),
+                    VK_SUBTRACT => buffer.push('-'),
+                    VK_DECIMAL => buffer.push('.'),
+                    VK_DIVIDE => buffer.push('/'),
                     
-                    _ => {}
+                    _ => {
+                        let code = vk.0;
+                        match code {
+                            // A-Z
+                            0x41..=0x5A => {
+                                let c = (code as u8 as char).to_ascii_lowercase();
+                                buffer.push(if shift { c.to_ascii_uppercase() } else { c });
+                            }
+                            // 0-9 (верхній ряд)
+                            0x30..=0x39 => {
+                                let idx = (code - 0x30) as usize;
+                                let no_shift = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'];
+                                let with_shift = [')', '!', '@', '#', '$', '%', '^', '&', '*', '('];
+                                buffer.push(if shift { with_shift[idx] } else { no_shift[idx] });
+                            }
+                            // Numpad цифри
+                            0x60..=0x69 => buffer.push(((code - 0x60) as u8 + b'0') as char),
+                            _ => {}
+                        }
+                    }
                 }
                 
                 if buffer.len() > MAX_BUFFER_LEN {

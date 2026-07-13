@@ -1,5 +1,4 @@
-use once_cell::sync::Lazy;
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
 
 #[derive(Clone)]
 pub struct LastConversion {
@@ -7,9 +6,9 @@ pub struct LastConversion {
     pub converted_to_ua: bool,
 }
 
-pub static TYPED_BUFFER: Lazy<Mutex<String>> = Lazy::new(|| Mutex::new(String::new()));
-pub static IS_CONVERTING: Lazy<Mutex<bool>> = Lazy::new(|| Mutex::new(false));
-pub static LAST_ACTIVE_HWND: Lazy<Mutex<isize>> = Lazy::new(|| Mutex::new(0));
-pub static LAST_CONVERSION: Lazy<Mutex<Option<LastConversion>>> = Lazy::new(|| Mutex::new(None));
+pub static TYPED_BUFFER: LazyLock<Mutex<String>> = LazyLock::new(|| Mutex::new(String::new()));
+pub static IS_CONVERTING: LazyLock<Mutex<bool>> = LazyLock::new(|| Mutex::new(false));
+pub static LAST_ACTIVE_HWND: LazyLock<Mutex<isize>> = LazyLock::new(|| Mutex::new(0));
+pub static LAST_CONVERSION: LazyLock<Mutex<Option<LastConversion>>> = LazyLock::new(|| Mutex::new(None));
 
 pub const MAX_BUFFER_LEN: usize = 100;

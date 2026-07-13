@@ -2697,7 +2697,6 @@ dependencies = [
  "enigo",
  "global-hotkey",
  "image",
- "once_cell",
  "rdev",
  "serde",
  "serde_json",

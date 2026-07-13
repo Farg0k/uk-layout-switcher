@@ -45,6 +45,8 @@ fn load_tray_icon(bytes: &[u8]) -> Icon {
 
 fn main() -> anyhow::Result<()> {
     // --- ПЕРЕВІРКА НА ОДИН ЕКЗЕМПЛЯР ---
+    // SAFETY: CreateMutexW/GetLastError — стандартний Win32 патерн для single-instance додатку.
+    // Код 183 (ERROR_ALREADY_EXISTS) означає, що інший екземпляр вже запущено.
     unsafe {
         let _mutex = CreateMutexW(None, false, windows::core::w!("Local\\UK_Switcher_Mutex"));
         if GetLastError().0 == 183 {
@@ -54,6 +56,8 @@ fn main() -> anyhow::Result<()> {
 
     // --- ІНІЦІАЛІЗАЦІЯ РІДНИХ ХУКІВ ---
     std::thread::spawn(|| {
+        // SAFETY: SetWindowsHookExW/GetMessageW/UnhookWindowsHookEx — Win32 API для
+        // встановлення глобальних хуків клавіатури/миші. Цикл GetMessageW тримає хуки активними.
         unsafe {
             let h_inst = GetModuleHandleW(None).unwrap();
             let kb_hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(hooks::keyboard_proc), h_inst, 0);
@@ -162,6 +166,7 @@ fn main() -> anyhow::Result<()> {
                 let _ = tray.set_tooltip(Some(&format!("UK Switcher — {}", config.current_lang)));
             }
 
+            // SAFETY: GetForegroundWindow — Win32 API для відстеження зміни активного вікна.
             unsafe {
                 let current_hwnd = GetForegroundWindow().0 as isize;
                 let mut last_hwnd = lock(&LAST_ACTIVE_HWND);
@@ -206,6 +211,7 @@ fn main() -> anyhow::Result<()> {
 
         if let Ok(event) = menu_receiver.try_recv() {
             if event.id == quit_id {
+                let _ = config::save_config(&config);
                 let _ = tray.set_visible(false);
                 std::process::exit(0);
             } else if event.id == auto_start_id {

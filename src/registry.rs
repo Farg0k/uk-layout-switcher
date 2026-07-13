@@ -19,6 +19,8 @@ pub fn set_capslock_remap(enable: bool) -> Result<()> {
     let key_path = windows::core::w!("SYSTEM\\CurrentControlSet\\Control\\Keyboard Layout");
     let value_name = windows::core::w!("Scancode Map");
     
+    // SAFETY: Win32 Registry API для запису/видалення Scancode Map.
+    // Потребує права адміністратора для HKEY_LOCAL_MACHINE.
     unsafe {
         let mut h_key = Default::default();
         
@@ -79,6 +81,7 @@ pub fn get_capslock_remap_status() -> bool {
     let key_path = windows::core::w!("SYSTEM\\CurrentControlSet\\Control\\Keyboard Layout");
     let value_name = windows::core::w!("Scancode Map");
 
+    // SAFETY: Win32 Registry API для читання Scancode Map (KEY_READ).
     unsafe {
         let mut h_key = Default::default();
         

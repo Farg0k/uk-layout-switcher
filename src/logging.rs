@@ -1,8 +1,8 @@
-use std::{fs, time};
+use std::fs;
 use std::io::Write;
 
 pub fn log_error(msg: &str) {
-    let timestamp = time::SystemTime::now().duration_since(time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let timestamp = chrono::Local::now().format("%Y-%m-%d %H:%M:%S");
     let log_line = format!("[{timestamp}] {msg}\n");
     
     if let Ok(exe_path) = std::env::current_exe() {

@@ -10,12 +10,18 @@ use crate::layout::{get_current_os_lang, switch_system_layout_silent, convert_te
 
 pub fn play_switch_sound(config: &Config) {
     if config.sound_enabled {
-        unsafe {
-            let _ = PlaySoundW(
+        // SAFETY: PlaySoundW з SND_MEMORY трактує перший параметр як вказівник
+        // на WAV-дані в пам'яті, а не як рядок. Це штатна поведінка Windows API.
+        // SWITCH_SOUND_BYTES — статичний include_bytes!, валідний протягом усього життя програми.
+        let ok = unsafe {
+            PlaySoundW(
                 windows::core::PCWSTR(crate::SWITCH_SOUND_BYTES.as_ptr() as *const _),
                 None,
                 SND_MEMORY | SND_ASYNC,
-            );
+            )
+        };
+        if !ok.as_bool() {
+            crate::logging::log_error("Не вдалося відтворити звук перемикання");
         }
     }
 }

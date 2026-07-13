@@ -7,6 +7,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 
 pub fn get_current_os_lang() -> String {
+    // SAFETY: Win32 API виклики для визначення поточної розкладки активного вікна.
+    // GetForegroundWindow/GetWindowThreadProcessId/GetKeyboardLayout — безпечні FFI-виклики.
     unsafe {
         let hwnd = GetForegroundWindow();
         let thread_id = GetWindowThreadProcessId(hwnd, None);
@@ -18,6 +20,8 @@ pub fn get_current_os_lang() -> String {
 
 pub fn switch_system_layout_silent(target_lang: &str) {
     let target_lang_id = if target_lang == "UA" { 0x0422u32 } else { 0x0409u32 };
+    // SAFETY: Win32 API виклики для перемикання розкладки.
+    // Перелік HKL та SendMessageW/ActivateKeyboardLayout — штатні FFI-виклики.
     unsafe {
         let hwnd = GetForegroundWindow();
         let count = GetKeyboardLayoutList(None);

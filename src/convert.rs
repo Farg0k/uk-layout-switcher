@@ -1,4 +1,5 @@
 use arboard::Clipboard;
+use anyhow::Context;
 use enigo::{Enigo, Key, Keyboard, Settings};
 use tray_icon::Icon;
 use std::{thread, time};
@@ -115,8 +116,8 @@ pub fn toggle_and_convert(
     icon_en: &Icon,
     icon_ua: &Icon,
 ) -> anyhow::Result<()> {
-    let mut clipboard = Clipboard::new()?;
-    let mut enigo = Enigo::new(&Settings::default())?;
+    let mut clipboard = Clipboard::new().context("Не вдалося ініціалізувати Clipboard API")?;
+    let mut enigo = Enigo::new(&Settings::default()).context("Не вдалося ініціалізувати Enigo API")?;
 
     // SAFETY: Використовуємо GetAsyncKeyState для перевірки стану фізичної клавіші F24 (0x87).
     // Чекаємо, поки користувач її відпустить, щоб уникнути конфліктів при симуляції натискань.
@@ -141,7 +142,7 @@ pub fn toggle_and_convert(
                 converted.push(' ');
             }
 
-            replace_text_direct(&mut enigo, &converted, delete_count)?;
+            replace_text_direct(&mut enigo, &converted, delete_count).context("Помилка під час прямої заміни тексту з буфера")?;
 
             *lock(&LAST_CONVERSION) = Some(LastConversion {
                 pasted_text: converted.clone(),
@@ -165,7 +166,9 @@ pub fn toggle_and_convert(
         thread::sleep(time::Duration::from_millis(15));
 
         enigo.key(Key::Control, enigo::Direction::Press)?;
-        enigo.key(Key::C, enigo::Direction::Click)?;
+        enigo.key(Key::C, enigo::Direction::Press)?;
+        thread::sleep(time::Duration::from_millis(5));
+        enigo.key(Key::C, enigo::Direction::Release)?;
         enigo.key(Key::Control, enigo::Direction::Release)?;
         thread::sleep(time::Duration::from_millis(50)); // Збільшена пауза
 
@@ -180,7 +183,9 @@ pub fn toggle_and_convert(
                 thread::sleep(time::Duration::from_millis(20)); // Пауза для оновлення clipboard в ОС
                 
                 enigo.key(Key::Control, enigo::Direction::Press)?;
-                enigo.key(Key::V, enigo::Direction::Click)?;
+                enigo.key(Key::V, enigo::Direction::Press)?;
+                thread::sleep(time::Duration::from_millis(5));
+                enigo.key(Key::V, enigo::Direction::Release)?;
                 enigo.key(Key::Control, enigo::Direction::Release)?;
                 thread::sleep(time::Duration::from_millis(25));
 
@@ -210,7 +215,7 @@ pub fn toggle_and_convert(
         let converted = convert_text(&last.pasted_text, to_ua);
         let delete_count = last.pasted_text.chars().count();
 
-        replace_text_direct(&mut enigo, &converted, delete_count)?;
+        replace_text_direct(&mut enigo, &converted, delete_count).context("Помилка під час прямої заміни тексту циклічного повтору")?;
 
         *lock(&LAST_CONVERSION) = Some(LastConversion {
             pasted_text: converted,
@@ -235,20 +240,33 @@ fn get_last_word_from_buffer() -> Option<(String, usize)> {
         return None;
     }
 
-    let original_chars = buffer.chars().count();
+    let chars: Vec<char> = buffer.chars().collect();
+    let total_len = chars.len();
 
-    let trimmed = buffer.trim_end();
-    if trimmed.is_empty() {
+    // Знаходимо індекс останнього не-пробільного символу (кінець останнього слова)
+    let mut end = total_len;
+    while end > 0 && chars[end - 1].is_whitespace() {
+        end -= 1;
+    }
+
+    if end == 0 {
         buffer.clear();
         return None;
     }
 
-    let word_start = trimmed.rfind(' ').map(|i| i + 1).unwrap_or(0);
-    let last_word = trimmed[word_start..].to_string();
+    // Знаходимо початок останнього слова (перший пробільний символ перед словом)
+    let mut start = end;
+    while start > 0 && !chars[start - 1].is_whitespace() {
+        start -= 1;
+    }
 
-    *buffer = buffer[..word_start].to_string();
+    let last_word: String = chars[start..end].iter().collect();
+    
+    // Новий вміст буфера — все до початку останнього слова
+    *buffer = chars[..start].iter().collect();
 
-    let delete_count = original_chars - buffer.chars().count();
+    // Кількість символів для видалення Backspace'ом
+    let delete_count = total_len - start;
 
     Some((last_word, delete_count))
 }

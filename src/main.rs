@@ -59,17 +59,26 @@ fn main() -> anyhow::Result<()> {
         // SAFETY: SetWindowsHookExW/GetMessageW/UnhookWindowsHookEx — Win32 API для
         // встановлення глобальних хуків клавіатури/миші. Цикл GetMessageW тримає хуки активними.
         unsafe {
-            let h_inst = GetModuleHandleW(None).unwrap();
+            let h_inst = match GetModuleHandleW(None) {
+                Ok(h) => h,
+                Err(e) => {
+                    log_error(&format!("Не вдалося отримати дескриптор модуля: {:?}", e));
+                    return;
+                }
+            };
             let kb_hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(hooks::keyboard_proc), h_inst, 0);
             let mouse_hook = SetWindowsHookExW(WH_MOUSE_LL, Some(hooks::mouse_proc), h_inst, 0);
             
-            if kb_hook.is_err() || mouse_hook.is_err() {
-                log_error("Не вдалося встановити системні хуки.");
-                return;
-            }
-            
-            let kb_hook = kb_hook.unwrap();
-            let mouse_hook = mouse_hook.unwrap();
+            let (kb_hook, mouse_hook) = match (kb_hook, mouse_hook) {
+                (Ok(k), Ok(m)) => (k, m),
+                (k_err, m_err) => {
+                    log_error(&format!(
+                        "Не вдалося встановити системні хуки. Клавіатура: {:?}, Миша: {:?}",
+                        k_err.err(), m_err.err()
+                    ));
+                    return;
+                }
+            };
             
             let mut msg = MSG::default();
             while GetMessageW(&mut msg, None, 0, 0).as_bool() {

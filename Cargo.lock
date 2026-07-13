@@ -2661,7 +2661,7 @@ dependencies = [
 
 [[package]]
 name = "uk-layout-switcher"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "arboard",

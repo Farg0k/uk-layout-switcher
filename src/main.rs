@@ -13,8 +13,11 @@ use convert::{toggle_and_convert, toggle_layout_only};
 use layout::get_current_os_lang;
 use logging::log_error;
 use registry::{set_auto_start, set_capslock_remap, get_capslock_remap_status};
-use state::{IS_CONVERTING, TYPED_BUFFER, LAST_ACTIVE_HWND, LAST_CONVERSION, lock};
+use state::lock_state;
 
+use anyhow::Context;
+use arboard::Clipboard;
+use enigo::{Enigo, Settings};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState, hotkey::{HotKey, Code}};
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
 use tray_icon::{
@@ -44,7 +47,7 @@ fn load_tray_icon(bytes: &[u8]) -> Icon {
 }
 
 fn main() -> anyhow::Result<()> {
-    // --- ПЕРЕВІРКА НА ОДИН ЕКЗЕМПЛЯР ---
+    // --- ПЕРЕВІРКА НА ОДИН ЕЗЕМПЛЯР ---
     // SAFETY: CreateMutexW/GetLastError — стандартний Win32 патерн для single-instance додатку.
     // Код 183 (ERROR_ALREADY_EXISTS) означає, що інший екземпляр вже запущено.
     unsafe {
@@ -68,7 +71,7 @@ fn main() -> anyhow::Result<()> {
             };
             let kb_hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(hooks::keyboard_proc), h_inst, 0);
             let mouse_hook = SetWindowsHookExW(WH_MOUSE_LL, Some(hooks::mouse_proc), h_inst, 0);
-            
+
             let (kb_hook, mouse_hook) = match (kb_hook, mouse_hook) {
                 (Ok(k), Ok(m)) => (k, m),
                 (k_err, m_err) => {
@@ -79,12 +82,12 @@ fn main() -> anyhow::Result<()> {
                     return;
                 }
             };
-            
+
             let mut msg = MSG::default();
             while GetMessageW(&mut msg, None, 0, 0).as_bool() {
                 // Цикл повідомлень тримає хуки активними
             }
-            
+
             let _ = UnhookWindowsHookEx(kb_hook);
             let _ = UnhookWindowsHookEx(mouse_hook);
         }
@@ -94,7 +97,7 @@ fn main() -> anyhow::Result<()> {
         .ok()
         .and_then(|p| p.parent().map(|p| p.to_path_buf()))
         .unwrap_or_else(|| dirs::config_dir().unwrap().join("uk-switcher"));
-        
+
     let config_path = config_dir.join("config.json");
 
     let mut config: Config = if config_path.exists() {
@@ -119,7 +122,7 @@ fn main() -> anyhow::Result<()> {
     let icon_ua = load_tray_icon(icon_ua_bytes);
 
     let tray_menu = Menu::new();
-    
+
     let title_item = MenuItem::new(format!("UK Layout Switcher v{}", APP_VERSION), false, None);
     let auto_start_item = CheckMenuItem::new("Запускати з Windows", true, config.auto_start, None);
     let sound_item = CheckMenuItem::new("Звук перемикання", true, config.sound_enabled, None);
@@ -140,10 +143,14 @@ fn main() -> anyhow::Result<()> {
 
     let manager = GlobalHotKeyManager::new()?;
     let hotkey = HotKey::new(None, Code::F24);
-    
+
     if let Err(e) = manager.register(hotkey) {
         log_error(&format!("Не вдалося зареєструвати F24: {e}"));
     }
+
+    // Ініціалізація Clipboard та Enigo ОДИН раз — перевикористовуються при кожному натисканні F24
+    let mut clipboard = Clipboard::new().context("Не вдалося ініціалізувати Clipboard API")?;
+    let mut enigo = Enigo::new(&Settings::default()).context("Не вдалося ініціалізувати Enigo API")?;
 
     let quit_id = quit_item.id().clone();
     let auto_start_id = auto_start_item.id().clone();
@@ -160,14 +167,14 @@ fn main() -> anyhow::Result<()> {
 
     let event_loop = EventLoopBuilder::new().build();
     let _manager = manager;
-    
+
     event_loop.run(move |_, _, control_flow| {
         *control_flow = ControlFlow::WaitUntil(time::Instant::now() + time::Duration::from_millis(30));
         let _ = &_manager;
 
         if last_lang_check.elapsed() >= time::Duration::from_millis(500) {
             last_lang_check = time::Instant::now();
-            
+
             let os_lang = get_current_os_lang();
             if os_lang != config.current_lang {
                 config.current_lang = os_lang;
@@ -178,12 +185,13 @@ fn main() -> anyhow::Result<()> {
             // SAFETY: GetForegroundWindow — Win32 API для відстеження зміни активного вікна.
             unsafe {
                 let current_hwnd = GetForegroundWindow().0 as isize;
-                let mut last_hwnd = lock(&LAST_ACTIVE_HWND);
-                if *last_hwnd == 0 { *last_hwnd = current_hwnd; } 
-                else if *last_hwnd != current_hwnd {
-                    lock(&TYPED_BUFFER).clear();
-                    *lock(&LAST_CONVERSION) = None;
-                    *last_hwnd = current_hwnd;
+                let mut state = lock_state();
+                if state.last_active_hwnd == 0 {
+                    state.last_active_hwnd = current_hwnd;
+                } else if state.last_active_hwnd != current_hwnd {
+                    state.typed_buffer.clear();
+                    state.last_conversion = None;
+                    state.last_active_hwnd = current_hwnd;
                 }
             }
         }
@@ -192,13 +200,13 @@ fn main() -> anyhow::Result<()> {
             if event.id == hotkey.id() && event.state == HotKeyState::Pressed {
                 if last_action.elapsed() >= time::Duration::from_millis(DEBOUNCE_MS) {
                     last_action = time::Instant::now();
-                    *lock(&IS_CONVERTING) = true;
-                    
-                    if let Err(e) = toggle_and_convert(&mut config, &mut tray, &icon_en, &icon_ua) {
+                    lock_state().is_converting = true;
+
+                    if let Err(e) = toggle_and_convert(&mut config, &mut tray, &icon_en, &icon_ua, &mut clipboard, &mut enigo) {
                         log_error(&format!("Помилка конвертації: {:?}", e));
                     }
-                    
-                    *lock(&IS_CONVERTING) = false;
+
+                    lock_state().is_converting = false;
                 }
             }
         }
@@ -207,13 +215,13 @@ fn main() -> anyhow::Result<()> {
             if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
                 if last_action.elapsed() >= time::Duration::from_millis(DEBOUNCE_MS) {
                     last_action = time::Instant::now();
-                    *lock(&IS_CONVERTING) = true;
-                    
+                    lock_state().is_converting = true;
+
                     if let Err(e) = toggle_layout_only(&mut config, &mut tray, &icon_en, &icon_ua) {
                         log_error(&format!("Помилка перемикання: {:?}", e));
                     }
-                    
-                    *lock(&IS_CONVERTING) = false;
+
+                    lock_state().is_converting = false;
                 }
             }
         }

@@ -1,11 +1,11 @@
 use arboard::Clipboard;
 use anyhow::Context;
-use enigo::{Enigo, Key, Keyboard, Settings};
+use enigo::{Enigo, Key, Keyboard};
 use tray_icon::Icon;
 use std::{thread, time};
 use windows::Win32::Media::Audio::{PlaySoundW, SND_MEMORY, SND_ASYNC};
 
-use crate::state::{TYPED_BUFFER, LAST_CONVERSION, LastConversion, lock};
+use crate::state::{LastConversion, lock_state};
 use crate::config::{Config, save_config};
 use crate::layout::{get_current_os_lang, switch_system_layout_silent, convert_text, detect_conversion_direction};
 
@@ -65,7 +65,7 @@ pub fn toggle_layout_only(
     icon_en: &Icon,
     icon_ua: &Icon,
 ) -> anyhow::Result<()> {
-    *lock(&LAST_CONVERSION) = None; // Скидаємо луп при ручному перемиканні
+    lock_state().last_conversion = None; // Скидаємо луп при ручному перемиканні
     config.current_lang = get_current_os_lang();
     config.current_lang = if config.current_lang == "EN" { "UA" } else { "EN" }.to_string();
     switch_system_layout_silent(&config.current_lang);
@@ -115,10 +115,9 @@ pub fn toggle_and_convert(
     tray: &mut tray_icon::TrayIcon,
     icon_en: &Icon,
     icon_ua: &Icon,
+    clipboard: &mut Clipboard,
+    enigo: &mut Enigo,
 ) -> anyhow::Result<()> {
-    let mut clipboard = Clipboard::new().context("Не вдалося ініціалізувати Clipboard API")?;
-    let mut enigo = Enigo::new(&Settings::default()).context("Не вдалося ініціалізувати Enigo API")?;
-
     // SAFETY: Використовуємо GetAsyncKeyState для перевірки стану фізичної клавіші F24 (0x87).
     // Чекаємо, поки користувач її відпустить, щоб уникнути конфліктів при симуляції натискань.
     unsafe {
@@ -129,7 +128,7 @@ pub fn toggle_and_convert(
 
     let original_os_lang = get_current_os_lang();
     let last_word_data = get_last_word_from_buffer();
-    let last_conv = lock(&LAST_CONVERSION).clone();
+    let last_conv = lock_state().last_conversion.clone();
 
     // Сценарій 1: Конвертація нового слова з буфера
     if let Some((word, delete_count)) = last_word_data {
@@ -142,9 +141,9 @@ pub fn toggle_and_convert(
                 converted.push(' ');
             }
 
-            replace_text_direct(&mut enigo, &converted, delete_count).context("Помилка під час прямої заміни тексту з буфера")?;
+            replace_text_direct(enigo, &converted, delete_count).context("Помилка під час прямої заміни тексту з буфера")?;
 
-            *lock(&LAST_CONVERSION) = Some(LastConversion {
+            lock_state().last_conversion = Some(LastConversion {
                 pasted_text: converted.clone(),
                 converted_to_ua: to_ua,
             });
@@ -157,12 +156,12 @@ pub fn toggle_and_convert(
 
     // Сценарій 2: Конвертація виділеного тексту (перевіряємо перед лупом!)
     let marker = "___UK_SWITCHER_EMPTY_MARKER___";
-    let saved_clipboard = safe_get_clipboard(&mut clipboard).filter(|s| !s.is_empty());
-    
+    let saved_clipboard = safe_get_clipboard(clipboard).filter(|s| !s.is_empty());
+
     let mut selection_handled = false;
-    
+
     // Якщо не вдалося записати маркер — вважаємо, що буфер заблоковано і переходимо до наступних сценаріїв
-    if safe_set_clipboard(&mut clipboard, marker) {
+    if safe_set_clipboard(clipboard, marker) {
         thread::sleep(time::Duration::from_millis(15));
 
         enigo.key(Key::Control, enigo::Direction::Press)?;
@@ -172,16 +171,16 @@ pub fn toggle_and_convert(
         enigo.key(Key::Control, enigo::Direction::Release)?;
         thread::sleep(time::Duration::from_millis(50)); // Збільшена пауза
 
-        let copied_text = safe_get_clipboard(&mut clipboard).unwrap_or_default();
+        let copied_text = safe_get_clipboard(clipboard).unwrap_or_default();
 
         if !copied_text.is_empty() && copied_text != marker {
             let cleaned_text = copied_text.trim_end_matches(|c| c == '\r' || c == '\n').to_string();
             let to_ua = detect_conversion_direction(&cleaned_text);
             let converted = convert_text(&cleaned_text, to_ua);
 
-            if safe_set_clipboard(&mut clipboard, &converted) {
+            if safe_set_clipboard(clipboard, &converted) {
                 thread::sleep(time::Duration::from_millis(20)); // Пауза для оновлення clipboard в ОС
-                
+
                 enigo.key(Key::Control, enigo::Direction::Press)?;
                 enigo.key(Key::V, enigo::Direction::Press)?;
                 thread::sleep(time::Duration::from_millis(5));
@@ -189,7 +188,7 @@ pub fn toggle_and_convert(
                 enigo.key(Key::Control, enigo::Direction::Release)?;
                 thread::sleep(time::Duration::from_millis(25));
 
-                *lock(&LAST_CONVERSION) = Some(LastConversion {
+                lock_state().last_conversion = Some(LastConversion {
                     pasted_text: converted,
                     converted_to_ua: to_ua,
                 });
@@ -199,7 +198,7 @@ pub fn toggle_and_convert(
             }
         }
     }
-    
+
     if selection_handled {
         spawn_clipboard_restore(saved_clipboard);
         finalize_conversion(config, tray, icon_en, icon_ua)?;
@@ -215,9 +214,9 @@ pub fn toggle_and_convert(
         let converted = convert_text(&last.pasted_text, to_ua);
         let delete_count = last.pasted_text.chars().count();
 
-        replace_text_direct(&mut enigo, &converted, delete_count).context("Помилка під час прямої заміни тексту циклічного повтору")?;
+        replace_text_direct(enigo, &converted, delete_count).context("Помилка під час прямої заміни тексту циклічного повтору")?;
 
-        *lock(&LAST_CONVERSION) = Some(LastConversion {
+        lock_state().last_conversion = Some(LastConversion {
             pasted_text: converted,
             converted_to_ua: to_ua,
         });
@@ -229,13 +228,14 @@ pub fn toggle_and_convert(
 
     // Сценарій 4: Нічого не виділено, буфер порожній, лупу немає — просто перемикаємо розкладку
     config.current_lang = if original_os_lang == "EN" { "UA" } else { "EN" }.to_string();
-    *lock(&LAST_CONVERSION) = None;
+    lock_state().last_conversion = None;
     finalize_conversion(config, tray, icon_en, icon_ua)?;
     Ok(())
 }
 
 fn get_last_word_from_buffer() -> Option<(String, usize)> {
-    let mut buffer = lock(&TYPED_BUFFER);
+    let mut state = lock_state();
+    let buffer = &mut state.typed_buffer;
     if buffer.is_empty() {
         return None;
     }
@@ -261,7 +261,7 @@ fn get_last_word_from_buffer() -> Option<(String, usize)> {
     }
 
     let last_word: String = chars[start..end].iter().collect();
-    
+
     // Новий вміст буфера — все до початку останнього слова
     *buffer = chars[..start].iter().collect();
 

@@ -1,4 +1,4 @@
-use crate::state::{TYPED_BUFFER, IS_CONVERTING, LAST_CONVERSION, MAX_BUFFER_LEN, lock};
+use crate::state::{lock_state, MAX_BUFFER_LEN};
 
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, KBDLLHOOKSTRUCT, HC_ACTION, WM_KEYDOWN, WM_SYSKEYDOWN,
@@ -18,83 +18,91 @@ pub unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: L
     if code == HC_ACTION as i32 {
         let kb = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
         let msg = wparam.0 as u32;
-        
+
         if msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN {
-            if !*lock(&IS_CONVERTING) {
-                let mut buffer = lock(&TYPED_BUFFER);
+            let mut state = lock_state();
+            if !state.is_converting {
                 let vk = VIRTUAL_KEY(kb.vkCode as u16);
-                
+
                 // Перевіряємо Shift через WinAPI
                 let shift = GetAsyncKeyState(VK_SHIFT.0 as i32) < 0;
-                
+
                 match vk {
-                    VK_BACK => { 
-                        buffer.pop(); 
-                        *lock(&LAST_CONVERSION) = None; // Скидаємо луп при редагуванні
+                    VK_BACK => {
+                        state.typed_buffer.pop();
+                        state.last_conversion = None;
                     }
-                    VK_RETURN | VK_ESCAPE => { 
-                        buffer.clear(); 
-                        *lock(&LAST_CONVERSION) = None; // Скидаємо луп при Enter/Esc
+                    VK_RETURN | VK_ESCAPE => {
+                        state.typed_buffer.clear();
+                        state.last_conversion = None;
                     }
-                    VK_SPACE => buffer.push(' '), // Не скидаємо луп, щоб можна було циклити після пробілу
-                    VK_TAB => { 
-                        buffer.clear(); 
-                        *lock(&LAST_CONVERSION) = None; 
+                    VK_SPACE => state.typed_buffer.push(' '),
+                    VK_TAB => {
+                        state.typed_buffer.clear();
+                        state.last_conversion = None;
                     }
-                    VK_LEFT | VK_UP | VK_RIGHT | VK_DOWN => { 
-                        buffer.clear(); 
-                        *lock(&LAST_CONVERSION) = None; 
+                    VK_LEFT | VK_UP | VK_RIGHT | VK_DOWN => {
+                        state.typed_buffer.clear();
+                        state.last_conversion = None;
                     }
-                    VK_HOME | VK_END => { 
-                        buffer.clear(); 
-                        *lock(&LAST_CONVERSION) = None; 
+                    VK_HOME | VK_END => {
+                        state.typed_buffer.clear();
+                        state.last_conversion = None;
                     }
-                    
+
                     // OEM Спеціальні символи
-                    VK_OEM_1 => buffer.push(if shift { ':' } else { ';' }),
-                    VK_OEM_PLUS => buffer.push(if shift { '+' } else { '=' }),
-                    VK_OEM_COMMA => buffer.push(if shift { '<' } else { ',' }),
-                    VK_OEM_MINUS => buffer.push(if shift { '_' } else { '-' }),
-                    VK_OEM_PERIOD => buffer.push(if shift { '>' } else { '.' }),
-                    VK_OEM_2 => buffer.push(if shift { '?' } else { '/' }),
-                    VK_OEM_3 => buffer.push(if shift { '~' } else { '`' }),
-                    VK_OEM_4 => buffer.push(if shift { '{' } else { '[' }),
-                    VK_OEM_5 => buffer.push(if shift { '|' } else { '\\' }),
-                    VK_OEM_6 => buffer.push(if shift { '}' } else { ']' }),
-                    VK_OEM_7 => buffer.push(if shift { '"' } else { '\'' }),
-                    
+                    VK_OEM_1 => state.typed_buffer.push(if shift { ':' } else { ';' }),
+                    VK_OEM_PLUS => state.typed_buffer.push(if shift { '+' } else { '=' }),
+                    VK_OEM_COMMA => state.typed_buffer.push(if shift { '<' } else { ',' }),
+                    VK_OEM_MINUS => state.typed_buffer.push(if shift { '_' } else { '-' }),
+                    VK_OEM_PERIOD => state.typed_buffer.push(if shift { '>' } else { '.' }),
+                    VK_OEM_2 => state.typed_buffer.push(if shift { '?' } else { '/' }),
+                    VK_OEM_3 => state.typed_buffer.push(if shift { '~' } else { '`' }),
+                    VK_OEM_4 => state.typed_buffer.push(if shift { '{' } else { '[' }),
+                    VK_OEM_5 => state.typed_buffer.push(if shift { '|' } else { '\\' }),
+                    VK_OEM_6 => state.typed_buffer.push(if shift { '}' } else { ']' }),
+                    VK_OEM_7 => state.typed_buffer.push(if shift { '"' } else { '\'' }),
+
                     // Numpad оператори
-                    VK_MULTIPLY => buffer.push('*'),
-                    VK_ADD => buffer.push('+'),
-                    VK_SUBTRACT => buffer.push('-'),
-                    VK_DECIMAL => buffer.push('.'),
-                    VK_DIVIDE => buffer.push('/'),
-                    
+                    VK_MULTIPLY => state.typed_buffer.push('*'),
+                    VK_ADD => state.typed_buffer.push('+'),
+                    VK_SUBTRACT => state.typed_buffer.push('-'),
+                    VK_DECIMAL => state.typed_buffer.push('.'),
+                    VK_DIVIDE => state.typed_buffer.push('/'),
+
                     _ => {
                         let code = vk.0;
                         match code {
                             // A-Z
                             0x41..=0x5A => {
                                 let c = (code as u8 as char).to_ascii_lowercase();
-                                buffer.push(if shift { c.to_ascii_uppercase() } else { c });
+                                state.typed_buffer.push(if shift { c.to_ascii_uppercase() } else { c });
                             }
                             // 0-9 (верхній ряд)
                             0x30..=0x39 => {
                                 let idx = (code - 0x30) as usize;
                                 let no_shift = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'];
                                 let with_shift = [')', '!', '@', '#', '$', '%', '^', '&', '*', '('];
-                                buffer.push(if shift { with_shift[idx] } else { no_shift[idx] });
+                                state.typed_buffer.push(if shift { with_shift[idx] } else { no_shift[idx] });
                             }
                             // Numpad цифри
-                            0x60..=0x69 => buffer.push(((code - 0x60) as u8 + b'0') as char),
+                            0x60..=0x69 => state.typed_buffer.push(((code - 0x60) as u8 + b'0') as char),
                             _ => {}
                         }
                     }
                 }
-                
-                if buffer.len() > MAX_BUFFER_LEN {
-                    let drain_count = buffer.len() - MAX_BUFFER_LEN;
-                    buffer.drain(..drain_count);
+
+                // Обмеження буфера з правильним обліком символів (Unicode)
+                let char_count = state.typed_buffer.chars().count();
+                if char_count > MAX_BUFFER_LEN {
+                    let chars_to_remove = char_count - MAX_BUFFER_LEN;
+                    let byte_index = state
+                        .typed_buffer
+                        .char_indices()
+                        .nth(chars_to_remove)
+                        .map(|(i, _)| i)
+                        .unwrap_or(state.typed_buffer.len());
+                    state.typed_buffer.drain(..byte_index);
                 }
             }
         }
@@ -106,8 +114,9 @@ pub unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPAR
     if code == HC_ACTION as i32 {
         let msg = wparam.0 as u32;
         if msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN || msg == WM_MBUTTONDOWN {
-            lock(&TYPED_BUFFER).clear();
-            *lock(&LAST_CONVERSION) = None; // Скидаємо луп при кліку миші
+            let mut state = lock_state();
+            state.typed_buffer.clear();
+            state.last_conversion = None;
         }
     }
     CallNextHookEx(None, code, wparam, lparam)

@@ -13,7 +13,7 @@ use convert::{toggle_and_convert, toggle_layout_only};
 use layout::get_current_os_lang;
 use logging::log_error;
 use registry::{set_auto_start, set_capslock_remap, get_capslock_remap_status};
-use state::{IS_CONVERTING, TYPED_BUFFER, LAST_ACTIVE_HWND, LAST_CONVERSION};
+use state::{IS_CONVERTING, TYPED_BUFFER, LAST_ACTIVE_HWND, LAST_CONVERSION, lock};
 
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState, hotkey::{HotKey, Code}};
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
@@ -164,11 +164,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
             unsafe {
                 let current_hwnd = GetForegroundWindow().0 as isize;
-                let mut last_hwnd = LAST_ACTIVE_HWND.lock().unwrap();
+                let mut last_hwnd = lock(&LAST_ACTIVE_HWND);
                 if *last_hwnd == 0 { *last_hwnd = current_hwnd; } 
                 else if *last_hwnd != current_hwnd {
-                    TYPED_BUFFER.lock().unwrap().clear();
-                    *LAST_CONVERSION.lock().unwrap() = None;
+                    lock(&TYPED_BUFFER).clear();
+                    *lock(&LAST_CONVERSION) = None;
                     *last_hwnd = current_hwnd;
                 }
             }
@@ -178,13 +178,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if event.id == hotkey.id() && event.state == HotKeyState::Pressed {
                 if last_action.elapsed() >= time::Duration::from_millis(DEBOUNCE_MS) {
                     last_action = time::Instant::now();
-                    *IS_CONVERTING.lock().unwrap() = true;
+                    *lock(&IS_CONVERTING) = true;
                     
                     if let Err(e) = toggle_and_convert(&mut config, &mut tray, &icon_en, &icon_ua) {
                         log_error(&format!("Помилка конвертації: {:?}", e));
                     }
                     
-                    *IS_CONVERTING.lock().unwrap() = false;
+                    *lock(&IS_CONVERTING) = false;
                 }
             }
         }
@@ -193,13 +193,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
                 if last_action.elapsed() >= time::Duration::from_millis(DEBOUNCE_MS) {
                     last_action = time::Instant::now();
-                    *IS_CONVERTING.lock().unwrap() = true;
+                    *lock(&IS_CONVERTING) = true;
                     
                     if let Err(e) = toggle_layout_only(&mut config, &mut tray, &icon_en, &icon_ua) {
                         log_error(&format!("Помилка перемикання: {:?}", e));
                     }
                     
-                    *IS_CONVERTING.lock().unwrap() = false;
+                    *lock(&IS_CONVERTING) = false;
                 }
             }
         }

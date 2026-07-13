@@ -4,7 +4,7 @@ use tray_icon::Icon;
 use std::{thread, time};
 use windows::Win32::Media::Audio::{PlaySoundW, SND_MEMORY, SND_ASYNC};
 
-use crate::state::{TYPED_BUFFER, LAST_CONVERSION, LastConversion};
+use crate::state::{TYPED_BUFFER, LAST_CONVERSION, LastConversion, lock};
 use crate::config::{Config, save_config};
 use crate::layout::{get_current_os_lang, switch_system_layout_silent, convert_text, detect_conversion_direction};
 
@@ -38,7 +38,7 @@ pub fn toggle_layout_only(
     icon_en: &Icon,
     icon_ua: &Icon,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    *LAST_CONVERSION.lock().unwrap() = None; // Скидаємо луп при ручному перемиканні
+    *lock(&LAST_CONVERSION) = None; // Скидаємо луп при ручному перемиканні
     config.current_lang = get_current_os_lang();
     config.current_lang = if config.current_lang == "EN" { "UA" } else { "EN" }.to_string();
     switch_system_layout_silent(&config.current_lang);
@@ -106,7 +106,7 @@ pub fn toggle_and_convert(
 
     let original_os_lang = get_current_os_lang();
     let last_word_data = get_last_word_from_buffer();
-    let last_conv = LAST_CONVERSION.lock().unwrap().clone();
+    let last_conv = lock(&LAST_CONVERSION).clone();
 
     // Сценарій 1: Конвертація нового слова з буфера
     if let Some((word, delete_count)) = last_word_data {
@@ -121,7 +121,7 @@ pub fn toggle_and_convert(
 
             replace_text(&mut enigo, &mut clipboard, &converted, delete_count)?;
 
-            *LAST_CONVERSION.lock().unwrap() = Some(LastConversion {
+            *lock(&LAST_CONVERSION) = Some(LastConversion {
                 pasted_text: converted.clone(),
                 converted_to_ua: to_ua,
             });
@@ -140,7 +140,7 @@ pub fn toggle_and_convert(
 
         replace_text(&mut enigo, &mut clipboard, &converted, delete_count)?;
 
-        *LAST_CONVERSION.lock().unwrap() = Some(LastConversion {
+        *lock(&LAST_CONVERSION) = Some(LastConversion {
             pasted_text: converted,
             converted_to_ua: to_ua,
         });
@@ -175,7 +175,7 @@ pub fn toggle_and_convert(
         enigo.key(Key::Control, enigo::Direction::Release)?;
         thread::sleep(time::Duration::from_millis(25));
 
-        *LAST_CONVERSION.lock().unwrap() = Some(LastConversion {
+        *lock(&LAST_CONVERSION) = Some(LastConversion {
             pasted_text: converted,
             converted_to_ua: to_ua,
         });
@@ -183,7 +183,7 @@ pub fn toggle_and_convert(
         config.current_lang = if to_ua { "UA" } else { "EN" }.to_string();
     } else {
         config.current_lang = if original_os_lang == "EN" { "UA" } else { "EN" }.to_string();
-        *LAST_CONVERSION.lock().unwrap() = None;
+        *lock(&LAST_CONVERSION) = None;
     }
 
     spawn_clipboard_restore(saved_clipboard);
@@ -192,7 +192,7 @@ pub fn toggle_and_convert(
 }
 
 fn get_last_word_from_buffer() -> Option<(String, usize)> {
-    let mut buffer = TYPED_BUFFER.lock().unwrap();
+    let mut buffer = lock(&TYPED_BUFFER);
     if buffer.is_empty() {
         return None;
     }

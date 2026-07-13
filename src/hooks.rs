@@ -1,4 +1,4 @@
-use crate::state::{TYPED_BUFFER, IS_CONVERTING, LAST_CONVERSION, MAX_BUFFER_LEN};
+use crate::state::{TYPED_BUFFER, IS_CONVERTING, LAST_CONVERSION, MAX_BUFFER_LEN, lock};
 
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, KBDLLHOOKSTRUCT, HC_ACTION, WM_KEYDOWN, WM_SYSKEYDOWN,
@@ -13,8 +13,8 @@ pub unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: L
         let msg = wparam.0 as u32;
         
         if msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN {
-            if !*IS_CONVERTING.lock().unwrap() {
-                let mut buffer = TYPED_BUFFER.lock().unwrap();
+            if !*lock(&IS_CONVERTING) {
+                let mut buffer = lock(&TYPED_BUFFER);
                 let vk = kb.vkCode;
                 
                 // Перевіряємо Shift через WinAPI
@@ -23,24 +23,24 @@ pub unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: L
                 match vk {
                     0x08 => { 
                         buffer.pop(); 
-                        *LAST_CONVERSION.lock().unwrap() = None; // Скидаємо луп при редагуванні
+                        *lock(&LAST_CONVERSION) = None; // Скидаємо луп при редагуванні
                     } // Backspace
                     0x0D | 0x1B => { 
                         buffer.clear(); 
-                        *LAST_CONVERSION.lock().unwrap() = None; // Скидаємо луп при Enter/Esc
+                        *lock(&LAST_CONVERSION) = None; // Скидаємо луп при Enter/Esc
                     } // Return | Escape
                     0x20 => buffer.push(' '), // Space (не скидаємо луп, щоб можна було циклити після пробілу)
                     0x09 => { 
                         buffer.clear(); 
-                        *LAST_CONVERSION.lock().unwrap() = None; 
+                        *lock(&LAST_CONVERSION) = None; 
                     } // Tab
                     0x25 | 0x26 | 0x27 | 0x28 => { 
                         buffer.clear(); 
-                        *LAST_CONVERSION.lock().unwrap() = None; 
+                        *lock(&LAST_CONVERSION) = None; 
                     } // Arrows
                     0x24 | 0x23 => { 
                         buffer.clear(); 
-                        *LAST_CONVERSION.lock().unwrap() = None; 
+                        *lock(&LAST_CONVERSION) = None; 
                     } // Home | End
                     
                     // A-Z
@@ -95,8 +95,8 @@ pub unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPAR
     if code == HC_ACTION as i32 {
         let msg = wparam.0 as u32;
         if msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN || msg == WM_MBUTTONDOWN {
-            TYPED_BUFFER.lock().unwrap().clear();
-            *LAST_CONVERSION.lock().unwrap() = None; // Скидаємо луп при кліку миші
+            lock(&TYPED_BUFFER).clear();
+            *lock(&LAST_CONVERSION) = None; // Скидаємо луп при кліку миші
         }
     }
     CallNextHookEx(None, code, wparam, lparam)

@@ -1,6 +1,7 @@
+use anyhow::{Result, bail};
 use winreg::{RegKey, enums::*};
 
-pub fn set_auto_start(enable: bool) -> Result<(), Box<dyn std::error::Error>> {
+pub fn set_auto_start(enable: bool) -> Result<()> {
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
     let run_key = hkcu.open_subkey_with_flags(r"Software\Microsoft\Windows\CurrentVersion\Run", KEY_WRITE)?;
     let exe_path = std::env::current_exe()?;
@@ -10,7 +11,7 @@ pub fn set_auto_start(enable: bool) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-pub fn set_capslock_remap(enable: bool) -> Result<(), Box<dyn std::error::Error>> {
+pub fn set_capslock_remap(enable: bool) -> Result<()> {
     use windows::Win32::System::Registry::*;
     use windows::Win32::Foundation::ERROR_SUCCESS;
     use windows::core::PCWSTR;
@@ -30,7 +31,7 @@ pub fn set_capslock_remap(enable: bool) -> Result<(), Box<dyn std::error::Error>
         );
 
         if open_result != ERROR_SUCCESS {
-            return Err(format!("Не вдалося відкрити ключ реєстру (код {}: потрібні права Адміністратора?)", open_result.0).into());
+            bail!("Не вдалося відкрити ключ реєстру (код {}: потрібні права Адміністратора?)", open_result.0);
         }
 
         if enable {
@@ -52,19 +53,19 @@ pub fn set_capslock_remap(enable: bool) -> Result<(), Box<dyn std::error::Error>
             
             if set_result != ERROR_SUCCESS {
                 let _ = RegCloseKey(h_key);
-                return Err(format!("Не вдалося записати значення (код {})", set_result.0).into());
+                bail!("Не вдалося записати значення (код {})", set_result.0);
             }
         } else {
             let del_result = RegDeleteValueW(h_key, PCWSTR(value_name.as_ptr()));
             if del_result != ERROR_SUCCESS && del_result.0 != 2 {
                 let _ = RegCloseKey(h_key);
-                return Err(format!("Не вдалося видалити значення (код {})", del_result.0).into());
+                bail!("Не вдалося видалити значення (код {})", del_result.0);
             }
         }
 
         let close_result = RegCloseKey(h_key);
         if close_result != ERROR_SUCCESS {
-            return Err(format!("Не вдалося закрити ключ реєстру (код {})", close_result.0).into());
+            bail!("Не вдалося закрити ключ реєстру (код {})", close_result.0);
         }
     }
     Ok(())

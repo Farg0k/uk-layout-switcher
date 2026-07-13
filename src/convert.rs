@@ -37,7 +37,7 @@ pub fn toggle_layout_only(
     tray: &mut tray_icon::TrayIcon,
     icon_en: &Icon,
     icon_ua: &Icon,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> anyhow::Result<()> {
     *lock(&LAST_CONVERSION) = None; // Скидаємо луп при ручному перемиканні
     config.current_lang = get_current_os_lang();
     config.current_lang = if config.current_lang == "EN" { "UA" } else { "EN" }.to_string();
@@ -54,7 +54,7 @@ fn replace_text(
     clipboard: &mut Clipboard, 
     text_to_paste: &str, 
     chars_to_delete: usize
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> anyhow::Result<()> {
     let saved_clipboard = clipboard.get_text().ok().filter(|s| !s.is_empty());
     clipboard.set_text(text_to_paste)?;
     thread::sleep(time::Duration::from_millis(30));
@@ -85,7 +85,7 @@ fn finalize_conversion(
     tray: &mut tray_icon::TrayIcon,
     icon_en: &Icon,
     icon_ua: &Icon,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> anyhow::Result<()> {
     switch_system_layout_silent(&config.current_lang);
     play_switch_sound(config);
     let _ = tray.set_icon(Some(if config.current_lang == "EN" { icon_en.clone() } else { icon_ua.clone() }));
@@ -100,7 +100,7 @@ pub fn toggle_and_convert(
     tray: &mut tray_icon::TrayIcon,
     icon_en: &Icon,
     icon_ua: &Icon,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> anyhow::Result<()> {
     let mut clipboard = Clipboard::new()?;
     let mut enigo = Enigo::new(&Settings::default())?;
 

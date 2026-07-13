@@ -43,7 +43,7 @@ fn load_tray_icon(bytes: &[u8]) -> Icon {
     Icon::from_rgba(pixels, width, height).expect("Не вдалося створити іконку")
 }
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+fn main() -> anyhow::Result<()> {
     // --- ПЕРЕВІРКА НА ОДИН ЕКЗЕМПЛЯР ---
     unsafe {
         let _mutex = CreateMutexW(None, false, windows::core::w!("Local\\UK_Switcher_Mutex"));

@@ -1,8 +1,8 @@
 [package]
 name = "uk-layout-switcher"
-version = "0.3.1"
+version = "0.4.0"
 edition = "2021"
-rust-version = "1.80"
+rust-version = "1.85"
 
 [dependencies]
 tray-icon = "0.14"
@@ -29,6 +29,8 @@ windows = { version = "0.58", features = [
     "Win32_System_Threading",
     "Win32_Security"
 ] }
+ureq = "3.2.1"
+sha2 = "0.10.9"
 
 [build-dependencies]
 winres = "0.1"
@@ -39,6 +41,8 @@ lto = true
 codegen-units = 1
 panic = "abort"
 strip = true
+
+
 
 
 

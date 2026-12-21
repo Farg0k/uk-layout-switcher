@@ -7,6 +7,7 @@ mod layout;
 mod logging;
 mod registry;
 mod state;
+mod update;
 
 use convert::{toggle_and_convert, toggle_layout_only};
 use layout::current_lang;
@@ -109,9 +110,23 @@ fn main() -> anyhow::Result<()> {
         }
     });
 
+    // Прибираємо .old, що лишився від попереднього оновлення (якщо було).
+    if let Ok(exe) = std::env::current_exe() {
+        update::cleanup_old(&exe);
+    }
+
     let (mut config, config_had_error) = config::load_config();
 
     CAPS_HOOK_ENABLED.store(config.capslock_hook, std::sync::atomic::Ordering::Relaxed);
+
+    // Автоперевірка оновлень при старті — у фоні, щоб не гальмувати запуск.
+    // Тільки в релізній збірці: dev-збірка не має сама себе підміняти.
+    #[cfg(not(debug_assertions))]
+    std::thread::spawn(|| {
+        if let Err(e) = update::check_and_apply(APP_VERSION) {
+            log_error(&format!("Автоперевірка оновлень: {e}"));
+        }
+    });
 
     if config.auto_start {
         if let Err(e) = set_auto_start(true) {
@@ -182,6 +197,7 @@ fn main() -> anyhow::Result<()> {
         config.capslock_hook,
         None,
     );
+    let update_item = MenuItem::new("Перевірити оновлення", true, None);
     let quit_item = MenuItem::new("Вийти", true, None);
 
     tray_menu.append(&title_item)?;
@@ -189,6 +205,7 @@ fn main() -> anyhow::Result<()> {
     tray_menu.append(&auto_start_item)?;
     tray_menu.append(&sound_item)?;
     tray_menu.append(&remap_item)?;
+    tray_menu.append(&update_item)?;
     tray_menu.append(&quit_item)?;
 
     let mut tray = TrayIconBuilder::new()
@@ -210,6 +227,7 @@ fn main() -> anyhow::Result<()> {
     let auto_start_id = auto_start_item.id().clone();
     let sound_id = sound_item.id().clone();
     let remap_id = remap_item.id().clone();
+    let update_id = update_item.id().clone();
 
     const DEBOUNCE_MS: u64 = 300;
     const POLL_MS: u64 = 500;
@@ -342,6 +360,21 @@ fn main() -> anyhow::Result<()> {
                     if let Err(e) = config::save_config(&config) {
                         log_error(&format!("Не вдалося зберегти конфіг: {e}"));
                     }
+                } else if event.id == update_id {
+                    // Перевірка й завантаження блокують потік: робимо це поза головним циклом,
+                    // щоб трей не зависав на час мережі.
+                    update_item.set_text("Перевірка оновлень...");
+                    std::thread::spawn(move || match update::check_and_apply(APP_VERSION) {
+                        Ok(Some(tag)) => {
+                            log_error(&format!("Оновлення до {tag} встановлено, перезапуск"));
+                        }
+                        Ok(None) => {
+                            log_error("Оновлень немає");
+                        }
+                        Err(e) => {
+                            log_error(&format!("Помилка оновлення: {e}"));
+                        }
+                    });
                 }
             }
             _ => {}

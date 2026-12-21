@@ -2,6 +2,7 @@
 name = "uk-layout-switcher"
 version = "0.3.0"
 edition = "2021"
+rust-version = "1.80"
 
 [dependencies]
 tray-icon = "0.14"
@@ -38,4 +39,5 @@ lto = true
 codegen-units = 1
 panic = "abort"
 strip = true
+
 

@@ -15,7 +15,6 @@ jobs:
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --check
-        continue-on-error: true
-      - run: cargo clippy --locked
+      - run: cargo clippy --locked -- -D warnings
       - run: cargo test --locked
       - run: cargo build --release --locked

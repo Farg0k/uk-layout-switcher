@@ -1,13 +1,16 @@
-use arboard::Clipboard;
 use anyhow::Context;
+use arboard::Clipboard;
 use enigo::{Enigo, Key, Keyboard};
-use tray_icon::Icon;
 use std::{thread, time};
-use windows::Win32::Media::Audio::{PlaySoundW, SND_MEMORY, SND_ASYNC};
+use tray_icon::Icon;
+use windows::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_MEMORY};
 
-use crate::state::{LastConversion, lock_state};
 use crate::config::Config;
-use crate::layout::{current_lang, switch_system_layout_silent, convert_text, convert_typed_keys, detect_conversion_direction};
+use crate::layout::{
+    convert_text, convert_typed_keys, current_lang, detect_conversion_direction,
+    switch_system_layout_silent,
+};
+use crate::state::{lock_state, LastConversion};
 
 /// Що було в буфері обміну до конвертації.
 /// `Unknown` — прочитати не вдалося (наприклад, там зображення або файли):
@@ -23,8 +26,12 @@ enum SavedClipboard {
 /// щойно вставлений текст наступного натискання.
 fn restore_clipboard(clipboard: &mut Clipboard, saved: SavedClipboard) {
     match saved {
-        SavedClipboard::Text(text) => { let _ = safe_set_clipboard(clipboard, &text); }
-        SavedClipboard::Empty => { let _ = clipboard.clear(); }
+        SavedClipboard::Text(text) => {
+            let _ = safe_set_clipboard(clipboard, &text);
+        }
+        SavedClipboard::Empty => {
+            let _ = clipboard.clear();
+        }
         SavedClipboard::Unknown => {}
     }
 }
@@ -74,14 +81,21 @@ pub fn toggle_layout_only(
     icon_ua: &Icon,
 ) -> anyhow::Result<()> {
     lock_state().last_conversion = None; // Скидаємо луп при ручному перемиканні
-    let Some(os_lang) = current_lang() else {
-        // Активна розкладка не EN/UA — перемикати нічого, не вгадуємо.
-        return Ok(());
-    };
-    config.current_lang = if os_lang == "EN" { "UA" } else { "EN" }.to_string();
+                                         // Клік по трею: EN → UA, UA → EN, а з третьої розкладки — на EN.
+                                         // Раніше на третій розкладці клік просто нічого не робив.
+    config.current_lang = if current_lang() == Some("EN") {
+        "UA"
+    } else {
+        "EN"
+    }
+    .to_string();
     switch_system_layout_silent(&config.current_lang);
     play_switch_sound(config);
-    let _ = tray.set_icon(Some(if config.current_lang == "EN" { icon_en.clone() } else { icon_ua.clone() }));
+    let _ = tray.set_icon(Some(if config.current_lang == "EN" {
+        icon_en.clone()
+    } else {
+        icon_ua.clone()
+    }));
     let _ = tray.set_tooltip(Some(&format!("UK Switcher — {}", config.current_lang)));
     Ok(())
 }
@@ -111,7 +125,11 @@ fn finalize_conversion(
 ) -> anyhow::Result<()> {
     switch_system_layout_silent(&config.current_lang);
     play_switch_sound(config);
-    let _ = tray.set_icon(Some(if config.current_lang == "EN" { icon_en.clone() } else { icon_ua.clone() }));
+    let _ = tray.set_icon(Some(if config.current_lang == "EN" {
+        icon_en.clone()
+    } else {
+        icon_ua.clone()
+    }));
     let _ = tray.set_tooltip(Some(&format!("UK Switcher — {}", config.current_lang)));
     thread::sleep(time::Duration::from_millis(50));
     Ok(())
@@ -157,7 +175,8 @@ pub fn toggle_and_convert(
         let converted = convert_text(&last.pasted_text, to_ua);
         let delete_count = last.pasted_text.chars().count();
 
-        replace_text_direct(enigo, &converted, delete_count).context("Помилка під час прямої заміни тексту циклічного повтору")?;
+        replace_text_direct(enigo, &converted, delete_count)
+            .context("Помилка під час прямої заміни тексту циклічного повтору")?;
 
         lock_state().last_conversion = Some(LastConversion {
             pasted_text: converted,
@@ -180,7 +199,8 @@ pub fn toggle_and_convert(
                 converted.push(' ');
             }
 
-            replace_text_direct(enigo, &converted, delete_count).context("Помилка під час прямої заміни тексту з буфера")?;
+            replace_text_direct(enigo, &converted, delete_count)
+                .context("Помилка під час прямої заміни тексту з буфера")?;
 
             lock_state().last_conversion = Some(LastConversion {
                 pasted_text: converted.clone(),
@@ -208,7 +228,8 @@ pub fn toggle_and_convert(
     // Якщо не вдалося записати маркер — вважаємо, що буфер заблоковано і переходимо до наступних сценаріїв
     // Якщо в буфері не текст (зображення, файли), маркер затер би його без шансу відновити —
     // тоді виділення не читаємо, а просто перемикаємо розкладку (сценарій 4).
-    if !matches!(saved_clipboard, SavedClipboard::Unknown) && safe_set_clipboard(clipboard, marker) {
+    if !matches!(saved_clipboard, SavedClipboard::Unknown) && safe_set_clipboard(clipboard, marker)
+    {
         thread::sleep(time::Duration::from_millis(15));
 
         enigo.key(Key::Control, enigo::Direction::Press)?;
@@ -254,40 +275,87 @@ pub fn toggle_and_convert(
     Ok(())
 }
 
-fn get_last_word_from_buffer() -> Option<(String, usize)> {
-    let mut state = lock_state();
-    let buffer = &mut state.typed_buffer;
-    if buffer.is_empty() {
-        return None;
-    }
-
+/// Чиста функція: розбирає буфер на (останнє слово, скільки символів видалити, що лишилось).
+/// `delete_count` рахує і хвостові пробіли після слова: Backspace має стерти слово разом з ними.
+/// `None` — у буфері лише пробіли (або він порожній): слова немає.
+fn split_last_word(buffer: &str) -> Option<(String, usize, String)> {
     let chars: Vec<char> = buffer.chars().collect();
     let total_len = chars.len();
 
-    // Знаходимо індекс останнього не-пробільного символу (кінець останнього слова)
+    // Кінець останнього слова — останній не-пробільний символ
     let mut end = total_len;
     while end > 0 && chars[end - 1].is_whitespace() {
         end -= 1;
     }
-
     if end == 0 {
-        buffer.clear();
         return None;
     }
 
-    // Знаходимо початок останнього слова (перший пробільний символ перед словом)
+    // Початок останнього слова — після попереднього пробілу
     let mut start = end;
     while start > 0 && !chars[start - 1].is_whitespace() {
         start -= 1;
     }
 
     let last_word: String = chars[start..end].iter().collect();
-
-    // Новий вміст буфера — все до початку останнього слова
-    *buffer = chars[..start].iter().collect();
-
-    // Кількість символів для видалення Backspace'ом
+    let rest: String = chars[..start].iter().collect();
     let delete_count = total_len - start;
+    Some((last_word, delete_count, rest))
+}
 
-    Some((last_word, delete_count))
+fn get_last_word_from_buffer() -> Option<(String, usize)> {
+    let mut state = lock_state();
+    let (word, delete_count, rest) = match split_last_word(&state.typed_buffer) {
+        Some(parts) => parts,
+        None => {
+            state.typed_buffer.clear();
+            return None;
+        }
+    };
+    state.typed_buffer = rest;
+    Some((word, delete_count))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn split_last_word_takes_the_last_word() {
+        assert_eq!(
+            split_last_word("hello world"),
+            Some(("world".to_string(), 5, "hello ".to_string()))
+        );
+    }
+
+    #[test]
+    fn split_last_word_keeps_trailing_spaces_in_delete_count() {
+        // "ghbdsn " — слово + пробіл: Backspace має стерти і пробіл
+        assert_eq!(
+            split_last_word("ghbdsn "),
+            Some(("ghbdsn".to_string(), 7, "".to_string()))
+        );
+    }
+
+    #[test]
+    fn split_last_word_single_word() {
+        assert_eq!(
+            split_last_word("ghbdsn"),
+            Some(("ghbdsn".to_string(), 6, "".to_string()))
+        );
+    }
+
+    #[test]
+    fn split_last_word_empty_or_spaces_only() {
+        assert_eq!(split_last_word(""), None);
+        assert_eq!(split_last_word("   "), None);
+    }
+
+    #[test]
+    fn split_last_word_multiple_spaces() {
+        assert_eq!(
+            split_last_word("a  b  "),
+            Some(("b".to_string(), 3, "a  ".to_string()))
+        );
+    }
 }

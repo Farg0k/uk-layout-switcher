@@ -1,12 +1,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod state;
 mod config;
+mod convert;
 mod hooks;
 mod layout;
-mod registry;
-mod convert;
 mod logging;
+mod registry;
+mod state;
 
 use convert::{toggle_and_convert, toggle_layout_only};
 use layout::current_lang;
@@ -17,22 +17,25 @@ use state::{lock_state, send_user_event, UserEvent, CAPS_HOOK_ENABLED, PROXY};
 use anyhow::Context;
 use arboard::Clipboard;
 use enigo::{Enigo, Settings};
-use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState, hotkey::{HotKey, Code}};
-use tao::event_loop::{ControlFlow, EventLoopBuilder};
-use tao::event::Event;
-use tray_icon::{
-    menu::{Menu, MenuItem, MenuEvent, CheckMenuItem},
-    TrayIconBuilder, TrayIconEvent, Icon, MouseButton, MouseButtonState,
+use global_hotkey::{
+    hotkey::{Code, HotKey},
+    GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState,
 };
 use std::time;
-
-use windows::Win32::UI::WindowsAndMessaging::{
-    SetWindowsHookExW, UnhookWindowsHookEx, GetMessageW, MSG,
-    WH_KEYBOARD_LL, WH_MOUSE_LL, GetForegroundWindow,
+use tao::event::Event;
+use tao::event_loop::{ControlFlow, EventLoopBuilder};
+use tray_icon::{
+    menu::{CheckMenuItem, Menu, MenuEvent, MenuItem},
+    Icon, MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent,
 };
+
+use windows::Win32::Foundation::GetLastError;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::CreateMutexW;
-use windows::Win32::Foundation::GetLastError;
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetForegroundWindow, GetMessageW, SetWindowsHookExW, UnhookWindowsHookEx, MSG, WH_KEYBOARD_LL,
+    WH_MOUSE_LL,
+};
 
 pub const APP_NAME: &str = "UK Layout Switcher";
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -50,25 +53,34 @@ fn main() -> anyhow::Result<()> {
     // --- ПЕРЕВІРКА НА ОДИН ЕЗЕМПЛЯР ---
     // SAFETY: CreateMutexW/GetLastError — стандартний Win32 патерн для single-instance додатку.
     // Код 183 (ERROR_ALREADY_EXISTS) означає, що інший екземпляр вже запущено.
-    unsafe {
-        let _mutex = CreateMutexW(None, false, windows::core::w!("Local\\UK_Switcher_Mutex"));
+    // Хендл тримаємо в змінній до кінця роботи: покладатися на те, що windows 0.58
+    // не закриває HANDLE при drop, небезпечно — якщо колись закриє, м'ютекс зникне.
+    let _mutex = unsafe {
+        let h = CreateMutexW(None, false, windows::core::w!("Local\\UK_Switcher_Mutex"));
         if GetLastError().0 == 183 {
             std::process::exit(0);
         }
-    }
+        h
+    };
+    let _ = &_mutex;
 
     // --- ІНІЦІАЛІЗАЦІЯ РІДНИХ ХУКІВ ---
+    // Хуки ставимо ОДИН раз і тримаємо, поки живий потік. Перевстановлювати їх
+    // не можна: потік прокидається саме на подію клавіатури, і зняття хука в цей
+    // момент пропускає натискання повз нас (CapsLock стає звичайним CapsLock).
     std::thread::spawn(|| {
-        // SAFETY: SetWindowsHookExW/GetMessageW/UnhookWindowsHookEx — Win32 API для
-        // встановлення глобальних хуків клавіатури/миші. Цикл GetMessageW тримає хуки активними.
+        // SAFETY: SetWindowsHookExW/UnhookWindowsHookEx — Win32 API для глобальних хуків.
+        // Цикл GetMessageW тримає хуки активними.
         unsafe {
             let h_inst = match GetModuleHandleW(None) {
                 Ok(h) => h,
                 Err(e) => {
                     log_error(&format!("Не вдалося отримати дескриптор модуля: {:?}", e));
+                    state::HOOKS_READY.store(true, std::sync::atomic::Ordering::SeqCst);
                     return;
                 }
             };
+
             let kb_hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(hooks::keyboard_proc), h_inst, 0);
             let mouse_hook = SetWindowsHookExW(WH_MOUSE_LL, Some(hooks::mouse_proc), h_inst, 0);
 
@@ -77,7 +89,8 @@ fn main() -> anyhow::Result<()> {
                 (k_err, m_err) => {
                     log_error(&format!(
                         "Не вдалося встановити системні хуки. Клавіатура: {:?}, Миша: {:?}",
-                        k_err.err(), m_err.err()
+                        k_err.err(),
+                        m_err.err()
                     ));
                     state::HOOKS_READY.store(true, std::sync::atomic::Ordering::SeqCst);
                     return;
@@ -96,13 +109,15 @@ fn main() -> anyhow::Result<()> {
         }
     });
 
-    let (mut config, _config_had_error) = config::load_config();
+    let (mut config, config_had_error) = config::load_config();
 
     CAPS_HOOK_ENABLED.store(config.capslock_hook, std::sync::atomic::Ordering::Relaxed);
 
     if config.auto_start {
         if let Err(e) = set_auto_start(true) {
-            log_error(&format!("Не вдалося застосувати автозапуск при старті: {e}"));
+            log_error(&format!(
+                "Не вдалося застосувати автозапуск при старті: {e}"
+            ));
         }
     }
 
@@ -138,19 +153,35 @@ fn main() -> anyhow::Result<()> {
 
     // Статус: чи встановлено хук і чи зареєстровано F24. Якщо щось не так —
     // користувач бачить це в меню, а не лише в error.log.
-    let status_text = if hooks_ok && hotkey_ok {
+    let mut status_text = if hooks_ok && hotkey_ok {
         "Статус: працює".to_string()
     } else {
         format!(
             "Статус: хук {}, F24 {}",
-            if hooks_ok { "OK" } else { "НЕ ВСТАНОВЛЕНО" },
-            if hotkey_ok { "OK" } else { "НЕ ЗАРЕЄСТРОВАНО" }
+            if hooks_ok {
+                "OK"
+            } else {
+                "НЕ ВСТАНОВЛЕНО"
+            },
+            if hotkey_ok {
+                "OK"
+            } else {
+                "НЕ ЗАРЕЄСТРОВАНО"
+            }
         )
     };
+    if config_had_error {
+        status_text.push_str(" | конфіг пошкоджено, копія .json.bad");
+    }
     let status_item = MenuItem::new(status_text, false, None);
     let auto_start_item = CheckMenuItem::new("Запускати з Windows", true, config.auto_start, None);
     let sound_item = CheckMenuItem::new("Звук перемикання", true, config.sound_enabled, None);
-    let remap_item = CheckMenuItem::new("CapsLock як перемикач (Shift+CapsLock — звичайний)", true, config.capslock_hook, None);
+    let remap_item = CheckMenuItem::new(
+        "CapsLock як перемикач (Shift+CapsLock — звичайний)",
+        true,
+        config.capslock_hook,
+        None,
+    );
     let quit_item = MenuItem::new("Вийти", true, None);
 
     tray_menu.append(&title_item)?;
@@ -163,13 +194,17 @@ fn main() -> anyhow::Result<()> {
     let mut tray = TrayIconBuilder::new()
         .with_menu(Box::new(tray_menu))
         .with_tooltip(format!("UK Switcher — {}", config.current_lang))
-        .with_icon(if config.current_lang == "EN" { icon_en.clone() } else { icon_ua.clone() })
+        .with_icon(if config.current_lang == "EN" {
+            icon_en.clone()
+        } else {
+            icon_ua.clone()
+        })
         .build()?;
-
 
     // Ініціалізація Clipboard та Enigo ОДИН раз — перевикористовуються при кожному натисканні F24
     let mut clipboard = Clipboard::new().context("Не вдалося ініціалізувати Clipboard API")?;
-    let mut enigo = Enigo::new(&Settings::default()).context("Не вдалося ініціалізувати Enigo API")?;
+    let mut enigo =
+        Enigo::new(&Settings::default()).context("Не вдалося ініціалізувати Enigo API")?;
 
     let quit_id = quit_item.id().clone();
     let auto_start_id = auto_start_item.id().clone();
@@ -202,8 +237,13 @@ fn main() -> anyhow::Result<()> {
             if let Some(os_lang) = current_lang() {
                 if os_lang != config.current_lang {
                     config.current_lang = os_lang.to_string();
-                    let _ = tray.set_icon(Some(if config.current_lang == "EN" { icon_en.clone() } else { icon_ua.clone() }));
-                    let _ = tray.set_tooltip(Some(&format!("UK Switcher — {}", config.current_lang)));
+                    let _ = tray.set_icon(Some(if config.current_lang == "EN" {
+                        icon_en.clone()
+                    } else {
+                        icon_ua.clone()
+                    }));
+                    let _ =
+                        tray.set_tooltip(Some(&format!("UK Switcher — {}", config.current_lang)));
                 }
             }
 
@@ -221,9 +261,12 @@ fn main() -> anyhow::Result<()> {
             }
         }
 
-        *control_flow = ControlFlow::WaitUntil(last_lang_check + time::Duration::from_millis(POLL_MS));
+        *control_flow =
+            ControlFlow::WaitUntil(last_lang_check + time::Duration::from_millis(POLL_MS));
 
-        let Event::UserEvent(user_event) = event else { return; };
+        let Event::UserEvent(user_event) = event else {
+            return;
+        };
 
         let run_convert = match &user_event {
             UserEvent::CapsTrigger => true,
@@ -236,7 +279,14 @@ fn main() -> anyhow::Result<()> {
                 last_action = time::Instant::now();
                 lock_state().is_converting = true;
 
-                if let Err(e) = toggle_and_convert(&mut config, &mut tray, &icon_en, &icon_ua, &mut clipboard, &mut enigo) {
+                if let Err(e) = toggle_and_convert(
+                    &mut config,
+                    &mut tray,
+                    &icon_en,
+                    &icon_ua,
+                    &mut clipboard,
+                    &mut enigo,
+                ) {
                     log_error(&format!("Помилка конвертації: {:?}", e));
                 }
 
@@ -246,7 +296,11 @@ fn main() -> anyhow::Result<()> {
         }
 
         match user_event {
-            UserEvent::Tray(TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. }) => {
+            UserEvent::Tray(TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            }) => {
                 if last_action.elapsed() >= time::Duration::from_millis(DEBOUNCE_MS) {
                     last_action = time::Instant::now();
                     lock_state().is_converting = true;
@@ -282,7 +336,8 @@ fn main() -> anyhow::Result<()> {
                     }
                 } else if event.id == remap_id {
                     config.capslock_hook = !config.capslock_hook;
-                    CAPS_HOOK_ENABLED.store(config.capslock_hook, std::sync::atomic::Ordering::Relaxed);
+                    CAPS_HOOK_ENABLED
+                        .store(config.capslock_hook, std::sync::atomic::Ordering::Relaxed);
                     remap_item.set_checked(config.capslock_hook);
                     if let Err(e) = config::save_config(&config) {
                         log_error(&format!("Не вдалося зберегти конфіг: {e}"));
@@ -293,4 +348,3 @@ fn main() -> anyhow::Result<()> {
         }
     });
 }
-

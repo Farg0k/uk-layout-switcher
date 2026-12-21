@@ -15,17 +15,21 @@ pub struct AppState {
     pub last_conversion: Option<LastConversion>,
 }
 
-pub static STATE: LazyLock<Mutex<AppState>> = LazyLock::new(|| Mutex::new(AppState {
-    typed_buffer: String::new(),
-    is_converting: false,
-    last_active_hwnd: 0,
-    last_conversion: None,
-}));
+pub static STATE: LazyLock<Mutex<AppState>> = LazyLock::new(|| {
+    Mutex::new(AppState {
+        typed_buffer: String::new(),
+        is_converting: false,
+        last_active_hwnd: 0,
+        last_conversion: None,
+    })
+});
 
 pub const MAX_BUFFER_LEN: usize = 100;
 
 pub fn lock_state() -> MutexGuard<'static, AppState> {
-    STATE.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    STATE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// Чи перехоплювати CapsLock у хуку (без адміна й перезавантаження).

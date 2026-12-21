@@ -14,9 +14,15 @@ pub struct Config {
     pub sound_enabled: bool,
 }
 
-fn default_lang() -> String { "EN".into() }
-fn default_sound_enabled() -> bool { true }
-fn default_capslock_hook() -> bool { true }
+fn default_lang() -> String {
+    "EN".into()
+}
+fn default_sound_enabled() -> bool {
+    true
+}
+fn default_capslock_hook() -> bool {
+    true
+}
 
 /// Каталог для конфігу й логів: %APPDATA%\uk-switcher (не поруч з exe).
 /// Поруч з exe писати не можна: у Program Files запис заборонено, а
@@ -34,7 +40,10 @@ pub fn config_path() -> std::path::PathBuf {
 pub fn save_config(config: &Config) -> std::io::Result<()> {
     let dir = config_dir();
     fs::create_dir_all(&dir)?;
-    fs::write(dir.join("config.json"), serde_json::to_string_pretty(config)?)
+    fs::write(
+        dir.join("config.json"),
+        serde_json::to_string_pretty(config)?,
+    )
 }
 
 /// Старе розташування конфіга: поруч з exe (так робила версія 0.2.x).
@@ -67,6 +76,14 @@ pub fn load_config() -> (Config, bool) {
                     "Не вдалося прочитати конфіг {}: {e}",
                     new_path.display()
                 ));
+                // Не даємо наступному збереженню затерти оригінал: лишаємо копію .bad
+                let bad_path = new_path.with_extension("json.bad");
+                if let Err(e) = fs::copy(&new_path, &bad_path) {
+                    crate::logging::log_error(&format!(
+                        "Не вдалося зберегти копію битого конфіга {}: {e}",
+                        bad_path.display()
+                    ));
+                }
                 return (default_config(), true);
             }
         }
@@ -91,6 +108,13 @@ pub fn load_config() -> (Config, bool) {
                         "Старий конфіг {} пошкоджений: {e}",
                         old_path.display()
                     ));
+                    let bad_path = old_path.with_extension("json.bad");
+                    if let Err(e) = fs::copy(&old_path, &bad_path) {
+                        crate::logging::log_error(&format!(
+                            "Не вдалося зберегти копію битого конфіга {}: {e}",
+                            bad_path.display()
+                        ));
+                    }
                     return (default_config(), true);
                 }
             }

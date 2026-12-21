@@ -1,10 +1,11 @@
-use windows::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, GetWindowThreadProcessId, SendMessageW, WM_INPUTLANGCHANGEREQUEST,
-};
+use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     ActivateKeyboardLayout, GetKeyboardLayout, GetKeyboardLayoutList, HKL, KLF_SETFORPROCESS,
 };
-use windows::Win32::Foundation::{LPARAM, WPARAM};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetForegroundWindow, GetWindowThreadProcessId, SendMessageTimeoutW, SMTO_ABORTIFHUNG,
+    WM_INPUTLANGCHANGEREQUEST,
+};
 
 /// Ідентифікатори підтримуваних розкладок (мова введення).
 pub const LANG_EN: u32 = 0x0409;
@@ -30,10 +31,17 @@ pub fn current_lang() -> Option<&'static str> {
     }
 }
 
+/// Перемикає розкладку активного вікна на `target_lang`.
+/// `SendMessageTimeoutW` з SMTO_ABORTIFHUNG: якщо вікно зависло, не виснемо
+/// разом з ним (раніше тут був SendMessageW — він блокував головний цикл).
 pub fn switch_system_layout_silent(target_lang: &str) {
-    let target_lang_id = if target_lang == "UA" { LANG_UA } else { LANG_EN };
+    let target_lang_id = if target_lang == "UA" {
+        LANG_UA
+    } else {
+        LANG_EN
+    };
     // SAFETY: Win32 API виклики для перемикання розкладки.
-    // Перелік HKL та SendMessageW/ActivateKeyboardLayout — штатні FFI-виклики.
+    // Перелік HKL та SendMessageTimeoutW/ActivateKeyboardLayout — штатні FFI-виклики.
     unsafe {
         let hwnd = GetForegroundWindow();
         let count = GetKeyboardLayoutList(None);
@@ -43,7 +51,15 @@ pub fn switch_system_layout_silent(target_lang: &str) {
             for hkl in hkl_list.iter().take(actual_count.max(0) as usize) {
                 let lang_id = (hkl.0 as u32) & 0xFFFF;
                 if lang_id == target_lang_id {
-                    SendMessageW(hwnd, WM_INPUTLANGCHANGEREQUEST, WPARAM(0), LPARAM(hkl.0 as isize));
+                    let _ = SendMessageTimeoutW(
+                        hwnd,
+                        WM_INPUTLANGCHANGEREQUEST,
+                        WPARAM(0),
+                        LPARAM(hkl.0 as isize),
+                        SMTO_ABORTIFHUNG,
+                        100,
+                        None,
+                    );
                     let _ = ActivateKeyboardLayout(*hkl, KLF_SETFORPROCESS);
                     break;
                 }
@@ -55,40 +71,176 @@ pub fn switch_system_layout_silent(target_lang: &str) {
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
-static EN_TO_UA: LazyLock<HashMap<char, char>> = LazyLock::new(|| HashMap::from([
-    ('q','й'), ('w','ц'), ('e','у'), ('r','к'), ('t','е'), ('y','н'), ('u','г'), ('i','ш'), ('o','щ'), ('p','з'),
-    ('[','х'), (']','ї'), ('a','ф'), ('s','і'), ('d','в'), ('f','а'), ('g','п'), ('h','р'), ('j','о'), ('k','л'),
-    ('l','д'), (';','ж'), ('\'','є'), ('z','я'), ('x','ч'), ('c','с'), ('v','м'), ('b','и'), ('n','т'), ('m','ь'),
-    (',','б'), ('.','ю'), ('`','\''),
-    // Українська розкладка: клавіша \\ (VK_OEM_5) дає ґ/Ґ
-    ('\\','ґ'), ('|','Ґ'),
-    ('Q','Й'), ('W','Ц'), ('E','У'), ('R','К'), ('T','Е'), ('Y','Н'), ('U','Г'), ('I','Ш'), ('O','Щ'), ('P','З'),
-    ('{','Х'), ('}','Ї'), ('A','Ф'), ('S','І'), ('D','В'), ('F','А'), ('G','П'), ('H','Р'), ('J','О'), ('K','Л'),
-    ('L','Д'), (':','Ж'), ('"','Є'), ('Z','Я'), ('X','Ч'), ('C','С'), ('V','М'), ('B','И'), ('N','Т'), ('M','Ь'),
-    ('<','Б'), ('>','Ю'),
-    // Спеціальні символи та цифровий ряд
-    // Примітка: '~' (Shift+`) у UA-розкладці дає '₴'. Дубльований запис
-    // ('~','\'') прибрано — HashMap лишав лише останній, тож перший був мертвим.
-    ('@','"'), ('#','№'), ('$',';'), ('^',':'), ('&','?'), ('~','₴'), ('/','.'), ('?',','),
-]));
+static EN_TO_UA: LazyLock<HashMap<char, char>> = LazyLock::new(|| {
+    HashMap::from([
+        ('q', 'й'),
+        ('w', 'ц'),
+        ('e', 'у'),
+        ('r', 'к'),
+        ('t', 'е'),
+        ('y', 'н'),
+        ('u', 'г'),
+        ('i', 'ш'),
+        ('o', 'щ'),
+        ('p', 'з'),
+        ('[', 'х'),
+        (']', 'ї'),
+        ('a', 'ф'),
+        ('s', 'і'),
+        ('d', 'в'),
+        ('f', 'а'),
+        ('g', 'п'),
+        ('h', 'р'),
+        ('j', 'о'),
+        ('k', 'л'),
+        ('l', 'д'),
+        (';', 'ж'),
+        ('\'', 'є'),
+        ('z', 'я'),
+        ('x', 'ч'),
+        ('c', 'с'),
+        ('v', 'м'),
+        ('b', 'и'),
+        ('n', 'т'),
+        ('m', 'ь'),
+        (',', 'б'),
+        ('.', 'ю'),
+        ('`', '\''),
+        // Українська розкладка: клавіша \\ (VK_OEM_5) дає ґ/Ґ
+        ('\\', 'ґ'),
+        ('|', 'Ґ'),
+        ('Q', 'Й'),
+        ('W', 'Ц'),
+        ('E', 'У'),
+        ('R', 'К'),
+        ('T', 'Е'),
+        ('Y', 'Н'),
+        ('U', 'Г'),
+        ('I', 'Ш'),
+        ('O', 'Щ'),
+        ('P', 'З'),
+        ('{', 'Х'),
+        ('}', 'Ї'),
+        ('A', 'Ф'),
+        ('S', 'І'),
+        ('D', 'В'),
+        ('F', 'А'),
+        ('G', 'П'),
+        ('H', 'Р'),
+        ('J', 'О'),
+        ('K', 'Л'),
+        ('L', 'Д'),
+        (':', 'Ж'),
+        ('"', 'Є'),
+        ('Z', 'Я'),
+        ('X', 'Ч'),
+        ('C', 'С'),
+        ('V', 'М'),
+        ('B', 'И'),
+        ('N', 'Т'),
+        ('M', 'Ь'),
+        ('<', 'Б'),
+        ('>', 'Ю'),
+        // Спеціальні символи та цифровий ряд
+        // Примітка: '~' (Shift+`) у UA-розкладці дає '₴'. Дубльований запис
+        // ('~','\'') прибрано — HashMap лишав лише останній, тож перший був мертвим.
+        ('@', '"'),
+        ('#', '№'),
+        ('$', ';'),
+        ('^', ':'),
+        ('&', '?'),
+        ('~', '₴'),
+        ('/', '.'),
+        ('?', ','),
+    ])
+});
 
-static UA_TO_EN: LazyLock<HashMap<char, char>> = LazyLock::new(|| HashMap::from([
-    ('й','q'), ('ц','w'), ('у','e'), ('к','r'), ('е','t'), ('н','y'), ('г','u'), ('ш','i'), ('щ','o'), ('з','p'),
-    ('х','['), ('ї',']'), ('ф','a'), ('і','s'), ('в','d'), ('а','f'), ('п','g'), ('р','h'), ('о','j'), ('л','k'),
-    ('д','l'), ('ж',';'), ('є','\''), ('я','z'), ('ч','x'), ('с','c'), ('м','v'), ('и','b'), ('т','n'), ('ь','m'),
-    ('б',','), ('ю','.'), ('\'','`'),
-    ('ґ','\\'), ('Ґ','|'),
-    ('Й','Q'), ('Ц','W'), ('У','E'), ('К','R'), ('Е','T'), ('Н','Y'), ('Г','U'), ('Ш','I'), ('Щ','O'), ('З','P'),
-    ('Х','{'), ('Ї','}'), ('Ф','A'), ('І','S'), ('В','D'), ('А','F'), ('П','G'), ('Р','H'), ('О','J'), ('Л','K'),
-    ('Д','L'), ('Ж',':'), ('Є','"'), ('Я','Z'), ('Ч','X'), ('С','C'), ('М','V'), ('И','B'), ('Т','N'), ('Ь','M'),
-    ('Б','<'), ('Ю','>'),
-    // Спеціальні символи та цифровий ряд
-    ('"','@'), ('№','#'), (';','$'), (':','^'), ('?','&'), ('₴','~'), ('.','/'), (',','?'),
-]));
+static UA_TO_EN: LazyLock<HashMap<char, char>> = LazyLock::new(|| {
+    HashMap::from([
+        ('й', 'q'),
+        ('ц', 'w'),
+        ('у', 'e'),
+        ('к', 'r'),
+        ('е', 't'),
+        ('н', 'y'),
+        ('г', 'u'),
+        ('ш', 'i'),
+        ('щ', 'o'),
+        ('з', 'p'),
+        ('х', '['),
+        ('ї', ']'),
+        ('ф', 'a'),
+        ('і', 's'),
+        ('в', 'd'),
+        ('а', 'f'),
+        ('п', 'g'),
+        ('р', 'h'),
+        ('о', 'j'),
+        ('л', 'k'),
+        ('д', 'l'),
+        ('ж', ';'),
+        ('є', '\''),
+        ('я', 'z'),
+        ('ч', 'x'),
+        ('с', 'c'),
+        ('м', 'v'),
+        ('и', 'b'),
+        ('т', 'n'),
+        ('ь', 'm'),
+        ('б', ','),
+        ('ю', '.'),
+        ('\'', '`'),
+        ('ґ', '\\'),
+        ('Ґ', '|'),
+        ('Й', 'Q'),
+        ('Ц', 'W'),
+        ('У', 'E'),
+        ('К', 'R'),
+        ('Е', 'T'),
+        ('Н', 'Y'),
+        ('Г', 'U'),
+        ('Ш', 'I'),
+        ('Щ', 'O'),
+        ('З', 'P'),
+        ('Х', '{'),
+        ('Ї', '}'),
+        ('Ф', 'A'),
+        ('І', 'S'),
+        ('В', 'D'),
+        ('А', 'F'),
+        ('П', 'G'),
+        ('Р', 'H'),
+        ('О', 'J'),
+        ('Л', 'K'),
+        ('Д', 'L'),
+        ('Ж', ':'),
+        ('Є', '"'),
+        ('Я', 'Z'),
+        ('Ч', 'X'),
+        ('С', 'C'),
+        ('М', 'V'),
+        ('И', 'B'),
+        ('Т', 'N'),
+        ('Ь', 'M'),
+        ('Б', '<'),
+        ('Ю', '>'),
+        // Спеціальні символи та цифровий ряд
+        ('"', '@'),
+        ('№', '#'),
+        (';', '$'),
+        (':', '^'),
+        ('?', '&'),
+        ('₴', '~'),
+        ('.', '/'),
+        (',', '?'),
+    ])
+});
 
 pub fn convert_text(text: &str, to_ua: bool) -> String {
     let map = if to_ua { &*EN_TO_UA } else { &*UA_TO_EN };
-    text.chars().map(|c| map.get(&c).copied().unwrap_or(c)).collect()
+    text.chars()
+        .map(|c| map.get(&c).copied().unwrap_or(c))
+        .collect()
 }
 
 /// Конвертація слова з буфера клавіш. Буфер зберігає символи ФІЗИЧНИХ клавіш у US-розкладці
@@ -96,7 +248,11 @@ pub fn convert_text(text: &str, to_ua: bool) -> String {
 /// англійським текстом. Пропускати його через `UA_TO_EN` не можна: ',' '.' ';' тощо там
 /// означають українські символи, а не клавіші ("люблю" = `k.,k.` не має стати `k/?k/`).
 pub fn convert_typed_keys(keys: &str, to_ua: bool) -> String {
-    if to_ua { convert_text(keys, true) } else { keys.to_string() }
+    if to_ua {
+        convert_text(keys, true)
+    } else {
+        keys.to_string()
+    }
 }
 
 /// Визначає напрямок конвертації для виділеного тексту.

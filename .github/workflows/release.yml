@@ -3,7 +3,7 @@ name: Build and Release
 on:
   release:
     types: [created]
-    
+
 permissions:
   contents: write
 
@@ -18,13 +18,25 @@ jobs:
       - name: inst Rust
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Test
+        run: cargo test --locked
+
       - name: Release
-        run: cargo build --release
+        run: cargo build --release --locked
+
+      - name: SHA256
+        shell: pwsh
+        run: |
+          $hash = (Get-FileHash target/release/uk-layout-switcher.exe -Algorithm SHA256).Hash.ToLower()
+          "$hash  uk-layout-switcher.exe" | Out-File -Encoding ascii uk-layout-switcher.exe.sha256
+          Write-Host "SHA256: $hash"
 
       - name: get .exe
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.event.release.tag_name }}
-          files: target/release/uk-layout-switcher.exe
+          files: |
+            target/release/uk-layout-switcher.exe
+            uk-layout-switcher.exe.sha256
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

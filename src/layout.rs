@@ -91,6 +91,14 @@ pub fn convert_text(text: &str, to_ua: bool) -> String {
     text.chars().map(|c| map.get(&c).copied().unwrap_or(c)).collect()
 }
 
+/// Конвертація слова з буфера клавіш. Буфер зберігає символи ФІЗИЧНИХ клавіш у US-розкладці
+/// незалежно від активної розкладки, тож для напрямку UA→EN слово вже і є правильним
+/// англійським текстом. Пропускати його через `UA_TO_EN` не можна: ',' '.' ';' тощо там
+/// означають українські символи, а не клавіші ("люблю" = `k.,k.` не має стати `k/?k/`).
+pub fn convert_typed_keys(keys: &str, to_ua: bool) -> String {
+    if to_ua { convert_text(keys, true) } else { keys.to_string() }
+}
+
 /// Визначає напрямок конвертації для виділеного тексту.
 /// `Some(true)` — латиниця → UA, `Some(false)` — кирилиця → EN.
 /// `None` — у тексті немає жодної літери (порожньо, цифри, символи):
@@ -144,6 +152,14 @@ mod tests {
     fn tilde_maps_to_hryvnia() {
         assert_eq!(convert_text("~", true), "₴");
         assert_eq!(convert_text("₴", false), "~");
+    }
+
+    #[test]
+    fn typed_keys_in_ua_layout_stay_unchanged_for_en() {
+        // "люблю" набрано в UA-розкладці: клавіші k . , k .
+        assert_eq!(convert_typed_keys("k.,k.", false), "k.,k.");
+        // і навпаки: ті самі клавіші в EN-розкладці дають українське слово
+        assert_eq!(convert_typed_keys("k.,k.", true), "люблю");
     }
 
     #[test]

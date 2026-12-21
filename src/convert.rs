@@ -7,7 +7,7 @@ use windows::Win32::Media::Audio::{PlaySoundW, SND_MEMORY, SND_ASYNC};
 
 use crate::state::{LastConversion, lock_state};
 use crate::config::Config;
-use crate::layout::{current_lang, switch_system_layout_silent, convert_text, detect_conversion_direction};
+use crate::layout::{current_lang, switch_system_layout_silent, convert_text, convert_typed_keys, detect_conversion_direction};
 
 /// Що було в буфері обміну до конвертації.
 /// `Unknown` — прочитати не вдалося (наприклад, там зображення або файли):
@@ -173,7 +173,7 @@ pub fn toggle_and_convert(
     if let Some((word, delete_count)) = get_last_word_from_buffer() {
         if !word.is_empty() {
             let to_ua = original_os_lang == "EN";
-            let mut converted = convert_text(&word, to_ua);
+            let mut converted = convert_typed_keys(&word, to_ua);
 
             let spaces_to_add = delete_count.saturating_sub(word.chars().count());
             for _ in 0..spaces_to_add {
@@ -206,7 +206,9 @@ pub fn toggle_and_convert(
     let mut selection_handled = false;
 
     // Якщо не вдалося записати маркер — вважаємо, що буфер заблоковано і переходимо до наступних сценаріїв
-    if safe_set_clipboard(clipboard, marker) {
+    // Якщо в буфері не текст (зображення, файли), маркер затер би його без шансу відновити —
+    // тоді виділення не читаємо, а просто перемикаємо розкладку (сценарій 4).
+    if !matches!(saved_clipboard, SavedClipboard::Unknown) && safe_set_clipboard(clipboard, marker) {
         thread::sleep(time::Duration::from_millis(15));
 
         enigo.key(Key::Control, enigo::Direction::Press)?;

@@ -86,6 +86,8 @@ pub unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: L
                     return CallNextHookEx(None, code, wparam, lparam);
                 }
 
+                let len_before = state.typed_buffer.len();
+
                 match vk {
                     VK_BACK => {
                         state.typed_buffer.pop();
@@ -149,6 +151,13 @@ pub unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: L
                             _ => {}
                         }
                     }
+                }
+
+                // Будь-який новий символ у буфері означає, що текст після останньої конвертації
+                // змінився: цикл (повернення назад) більше не застосовний, інакше він видалив би
+                // не те слово.
+                if state.typed_buffer.len() > len_before {
+                    state.last_conversion = None;
                 }
 
                 // Обмеження буфера з правильним обліком символів (Unicode)

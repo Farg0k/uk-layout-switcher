@@ -38,34 +38,17 @@ pub fn is_newer(current: &str, remote: &str) -> bool {
 }
 
 /// Витягує з JSON релізу тег і URL exe-ассета.
-/// Робимо це вручну, щоб не тягнути зайвих залежностей: формат GitHub стабільний.
+/// Розбираємо через serde_json: ручний пошук по дужках ламався на вкладених
+/// об'єктах (uploader усередині asset) і не знаходив browser_download_url.
 pub fn parse_release(json: &str) -> Option<(String, String)> {
-    let tag = json_string(json, "\"tag_name\"")?;
-    // Шукаємо asset з іменем uk-layout-switcher.exe і беремо його browser_download_url.
-    let exe_url = find_asset_url(json, "uk-layout-switcher.exe")?;
-    Some((tag, exe_url))
-}
-
-/// URL ассета з заданим іменем: шукаємо об'єкт у масиві assets.
-fn find_asset_url(json: &str, name: &str) -> Option<String> {
-    let needle = format!("\"name\":\"{name}\"");
-    let needle_spaced = format!("\"name\": \"{name}\"");
-    let pos = json.find(&needle).or_else(|| json.find(&needle_spaced))?;
-    // browser_download_url стоїть у тому ж об'єкті; шукаємо навколо позиції.
-    let start = json[..pos].rfind('{').unwrap_or(0);
-    let end = json[pos..].find('}').map(|p| pos + p).unwrap_or(json.len());
-    let obj = &json[start..end];
-    json_string(obj, "\"browser_download_url\"")
-}
-
-fn json_string(json: &str, key: &str) -> Option<String> {
-    let pos = json.find(key)?;
-    let rest = &json[pos + key.len()..];
-    let colon = rest.find(':')?;
-    let rest = rest[colon + 1..].trim_start();
-    let rest = rest.strip_prefix('"')?;
-    let end = rest.find('"')?;
-    Some(rest[..end].to_string())
+    let v: serde_json::Value = serde_json::from_str(json).ok()?;
+    let tag = v.get("tag_name")?.as_str()?.to_string();
+    let assets = v.get("assets")?.as_array()?;
+    let exe = assets
+        .iter()
+        .find(|a| a.get("name").and_then(|n| n.as_str()) == Some("uk-layout-switcher.exe"))?;
+    let url = exe.get("browser_download_url")?.as_str()?.to_string();
+    Some((tag, url))
 }
 
 /// SHA256 із файлу .sha256 (формат `hash  filename`).
@@ -282,6 +265,22 @@ mod tests {
         let (tag, url) = parse_release(json).unwrap();
         assert_eq!(tag, "v0.4.0");
         assert_eq!(url, "https://example.com/a.exe");
+    }
+
+    #[test]
+    fn parses_release_json_with_nested_uploader() {
+        // Реальна відповідь GitHub: у asset є вкладений об'єкт uploader,
+        // і browser_download_url стоїть ПІСЛЯ нього.
+        let json = r#"{"tag_name":"v0.4.2","assets":[{"url":"https://api.github.com/x","id":1,"name":"uk-layout-switcher.exe","uploader":{"login":"github-actions[bot]","id":41898282},"browser_download_url":"https://github.com/x/uk-layout-switcher.exe"}]}"#;
+        let (tag, url) = parse_release(json).unwrap();
+        assert_eq!(tag, "v0.4.2");
+        assert_eq!(url, "https://github.com/x/uk-layout-switcher.exe");
+    }
+
+    #[test]
+    fn parses_release_json_without_exe_asset() {
+        let json = r#"{"tag_name":"v0.4.2","assets":[{"name":"other.txt","browser_download_url":"https://example.com/o.txt"}]}"#;
+        assert!(parse_release(json).is_none());
     }
 
     #[test]

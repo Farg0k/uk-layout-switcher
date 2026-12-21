@@ -122,11 +122,14 @@ fn main() -> anyhow::Result<()> {
     // Автоперевірка оновлень при старті — у фоні, щоб не гальмувати запуск.
     // Тільки в релізній збірці: dev-збірка не має сама себе підміняти.
     #[cfg(not(debug_assertions))]
-    std::thread::spawn(|| {
-        if let Err(e) = update::check_and_apply(APP_VERSION) {
-            log_error(&format!("Автоперевірка оновлень: {e}"));
-        }
-    });
+    {
+        let skipped = config.skipped_version.clone();
+        std::thread::spawn(move || {
+            if let Err(e) = update::check_and_apply(APP_VERSION, &skipped, false) {
+                log_error(&format!("Автоперевірка оновлень: {e}"));
+            }
+        });
+    }
 
     if config.auto_start {
         if let Err(e) = set_auto_start(true) {
@@ -363,16 +366,18 @@ fn main() -> anyhow::Result<()> {
                 } else if event.id == update_id {
                     // Перевірка й завантаження блокують потік: робимо це поза головним циклом,
                     // щоб трей не зависав на час мережі.
-                    update_item.set_text("Перевірка оновлень...");
-                    std::thread::spawn(move || match update::check_and_apply(APP_VERSION) {
-                        Ok(Some(tag)) => {
-                            log_error(&format!("Оновлення до {tag} встановлено, перезапуск"));
-                        }
-                        Ok(None) => {
-                            log_error("Оновлень немає");
-                        }
-                        Err(e) => {
-                            log_error(&format!("Помилка оновлення: {e}"));
+                    let skipped = config.skipped_version.clone();
+                    std::thread::spawn(move || {
+                        match update::check_and_apply(APP_VERSION, &skipped, true) {
+                            Ok(Some(tag)) => {
+                                log_error(&format!("Оновлення до {tag} встановлено, перезапуск"));
+                            }
+                            Ok(None) => {
+                                log_error("Оновлень немає або користувач відмовився");
+                            }
+                            Err(e) => {
+                                log_error(&format!("Помилка оновлення: {e}"));
+                            }
                         }
                     });
                 }

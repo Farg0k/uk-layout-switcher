@@ -163,13 +163,81 @@ pub fn cleanup_old(current_exe: &Path) {
     let _ = fs::remove_file(old);
 }
 
-/// Повний цикл: перевірити, завантажити, звірити SHA256, підмінити й перезапустити.
+/// Рішення користувача на запит про оновлення.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Decision {
+    /// Оновити зараз.
+    Update,
+    /// Не зараз: спитати при наступному запуску.
+    Later,
+    /// Пропустити цю версію: більше не питати про неї.
+    Skip,
+}
+
+/// Чи варто пропонувати оновлення.
+/// `skipped` — версія, яку користувач уже пропустив (порожній рядок — немає).
+/// При ручному запиті (`manual = true`) пропущена версія теж пропонується.
+pub fn should_offer(current: &str, remote: &str, skipped: &str, manual: bool) -> bool {
+    if !is_newer(current, remote) {
+        return false;
+    }
+    if !manual && !skipped.is_empty() && parse_version(skipped) == parse_version(remote) {
+        return false;
+    }
+    true
+}
+
+/// Показує питання «Оновити зараз?» з кнопками Так / Ні / Скасувати.
+/// Так = оновити, Ні = пізніше, Скасувати = пропустити цю версію.
+fn ask_user(tag: &str) -> Decision {
+    use windows::core::HSTRING;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        MessageBoxW, IDCANCEL, IDNO, IDYES, MB_ICONQUESTION, MB_YESNOCANCEL,
+    };
+
+    let text = format!(
+        "Доступна нова версія {tag}.\n\nТак — оновити зараз\nНі — пізніше\nСкасувати — пропустити цю версію"
+    );
+    // SAFETY: MessageBoxW — штатний Win32 виклик; рядки живуть до кінця виклику.
+    let result = unsafe {
+        MessageBoxW(
+            None,
+            &HSTRING::from(text),
+            &HSTRING::from("UK Layout Switcher"),
+            MB_YESNOCANCEL | MB_ICONQUESTION,
+        )
+    };
+    if result == IDYES {
+        Decision::Update
+    } else if result == IDNO {
+        Decision::Later
+    } else if result == IDCANCEL {
+        Decision::Skip
+    } else {
+        Decision::Later
+    }
+}
+
+/// Повний цикл: перевірити, спитати, завантажити, звірити SHA256, підмінити й перезапустити.
 /// `Ok(Some(tag))` — оновлення встановлено (виклик не повертається: process::exit).
-/// `Ok(None)` — оновлень немає.
-pub fn check_and_apply(current_version: &str) -> anyhow::Result<Option<String>> {
+/// `Ok(None)` — оновлень немає або користувач відмовився.
+/// `manual = true` — запущено з меню (тоді питаємо завжди, навіть про пропущену версію).
+pub fn check_and_apply(
+    current_version: &str,
+    skipped_version: &str,
+    manual: bool,
+) -> anyhow::Result<Option<String>> {
     let info = fetch_latest()?;
-    if !is_newer(current_version, &info.tag) {
+    if !should_offer(current_version, &info.tag, skipped_version, manual) {
         return Ok(None);
+    }
+    match ask_user(&info.tag) {
+        Decision::Update => {}
+        Decision::Later => return Ok(None),
+        Decision::Skip => {
+            crate::config::set_skipped_version(&info.tag)?;
+            return Ok(None);
+        }
     }
     let current_exe = std::env::current_exe()?;
     let new_exe = download_release(&info, &current_exe)?;
@@ -214,6 +282,18 @@ mod tests {
         let (tag, url) = parse_release(json).unwrap();
         assert_eq!(tag, "v0.4.0");
         assert_eq!(url, "https://example.com/a.exe");
+    }
+
+    #[test]
+    fn offers_only_newer_and_not_skipped() {
+        assert!(should_offer("0.4.0", "v0.4.1", "", false));
+        assert!(!should_offer("0.4.0", "v0.4.0", "", false));
+        // Пропущену версію авто-перевірка не пропонує…
+        assert!(!should_offer("0.4.0", "v0.4.1", "v0.4.1", false));
+        // …але ручна — так.
+        assert!(should_offer("0.4.0", "v0.4.1", "v0.4.1", true));
+        // Пропущена 0.4.1 не блокує 0.4.2.
+        assert!(should_offer("0.4.0", "v0.4.2", "v0.4.1", false));
     }
 
     #[test]

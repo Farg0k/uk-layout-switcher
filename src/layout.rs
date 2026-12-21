@@ -6,7 +6,15 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 
-pub fn get_current_os_lang() -> String {
+/// Ідентифікатори підтримуваних розкладок (мова введення).
+pub const LANG_EN: u32 = 0x0409;
+pub const LANG_UA: u32 = 0x0422;
+
+/// Повертає "UA" або "EN" лише для підтримуваних розкладок.
+/// `None` — активна розкладка не підтримується (будь-яка інша, крім EN/UA).
+/// Раніше будь-яка невідома розкладка мовчки вважалася "EN" — це ламало
+/// конвертацію на третіх розкладках (вірменська, російська, польська тощо).
+pub fn current_lang() -> Option<&'static str> {
     // SAFETY: Win32 API виклики для визначення поточної розкладки активного вікна.
     // GetForegroundWindow/GetWindowThreadProcessId/GetKeyboardLayout — безпечні FFI-виклики.
     unsafe {
@@ -14,12 +22,16 @@ pub fn get_current_os_lang() -> String {
         let thread_id = GetWindowThreadProcessId(hwnd, None);
         let current_hkl = GetKeyboardLayout(thread_id);
         let lang_id = (current_hkl.0 as u32) & 0xFFFF;
-        match lang_id { 0x0422 => "UA".to_string(), _ => "EN".to_string() }
+        match lang_id {
+            LANG_UA => Some("UA"),
+            LANG_EN => Some("EN"),
+            _ => None,
+        }
     }
 }
 
 pub fn switch_system_layout_silent(target_lang: &str) {
-    let target_lang_id = if target_lang == "UA" { 0x0422u32 } else { 0x0409u32 };
+    let target_lang_id = if target_lang == "UA" { LANG_UA } else { LANG_EN };
     // SAFETY: Win32 API виклики для перемикання розкладки.
     // Перелік HKL та SendMessageW/ActivateKeyboardLayout — штатні FFI-виклики.
     unsafe {
@@ -28,11 +40,11 @@ pub fn switch_system_layout_silent(target_lang: &str) {
         if count > 0 {
             let mut hkl_list = vec![HKL(std::ptr::null_mut()); count as usize];
             let actual_count = GetKeyboardLayoutList(Some(&mut hkl_list));
-            for i in 0..actual_count as usize {
-                let lang_id = (hkl_list[i].0 as u32) & 0xFFFF;
+            for hkl in hkl_list.iter().take(actual_count.max(0) as usize) {
+                let lang_id = (hkl.0 as u32) & 0xFFFF;
                 if lang_id == target_lang_id {
-                    SendMessageW(hwnd, WM_INPUTLANGCHANGEREQUEST, WPARAM(0), LPARAM(hkl_list[i].0 as isize));
-                    let _ = ActivateKeyboardLayout(hkl_list[i], KLF_SETFORPROCESS);
+                    SendMessageW(hwnd, WM_INPUTLANGCHANGEREQUEST, WPARAM(0), LPARAM(hkl.0 as isize));
+                    let _ = ActivateKeyboardLayout(*hkl, KLF_SETFORPROCESS);
                     break;
                 }
             }
@@ -48,11 +60,15 @@ static EN_TO_UA: LazyLock<HashMap<char, char>> = LazyLock::new(|| HashMap::from(
     ('[','х'), (']','ї'), ('a','ф'), ('s','і'), ('d','в'), ('f','а'), ('g','п'), ('h','р'), ('j','о'), ('k','л'),
     ('l','д'), (';','ж'), ('\'','є'), ('z','я'), ('x','ч'), ('c','с'), ('v','м'), ('b','и'), ('n','т'), ('m','ь'),
     (',','б'), ('.','ю'), ('`','\''),
+    // Українська розкладка: клавіша \\ (VK_OEM_5) дає ґ/Ґ
+    ('\\','ґ'), ('|','Ґ'),
     ('Q','Й'), ('W','Ц'), ('E','У'), ('R','К'), ('T','Е'), ('Y','Н'), ('U','Г'), ('I','Ш'), ('O','Щ'), ('P','З'),
     ('{','Х'), ('}','Ї'), ('A','Ф'), ('S','І'), ('D','В'), ('F','А'), ('G','П'), ('H','Р'), ('J','О'), ('K','Л'),
     ('L','Д'), (':','Ж'), ('"','Є'), ('Z','Я'), ('X','Ч'), ('C','С'), ('V','М'), ('B','И'), ('N','Т'), ('M','Ь'),
-    ('<','Б'), ('>','Ю'), ('~','\''),
+    ('<','Б'), ('>','Ю'),
     // Спеціальні символи та цифровий ряд
+    // Примітка: '~' (Shift+`) у UA-розкладці дає '₴'. Дубльований запис
+    // ('~','\'') прибрано — HashMap лишав лише останній, тож перший був мертвим.
     ('@','"'), ('#','№'), ('$',';'), ('^',':'), ('&','?'), ('~','₴'), ('/','.'), ('?',','),
 ]));
 
@@ -61,6 +77,7 @@ static UA_TO_EN: LazyLock<HashMap<char, char>> = LazyLock::new(|| HashMap::from(
     ('х','['), ('ї',']'), ('ф','a'), ('і','s'), ('в','d'), ('а','f'), ('п','g'), ('р','h'), ('о','j'), ('л','k'),
     ('д','l'), ('ж',';'), ('є','\''), ('я','z'), ('ч','x'), ('с','c'), ('м','v'), ('и','b'), ('т','n'), ('ь','m'),
     ('б',','), ('ю','.'), ('\'','`'),
+    ('ґ','\\'), ('Ґ','|'),
     ('Й','Q'), ('Ц','W'), ('У','E'), ('К','R'), ('Е','T'), ('Н','Y'), ('Г','U'), ('Ш','I'), ('Щ','O'), ('З','P'),
     ('Х','{'), ('Ї','}'), ('Ф','A'), ('І','S'), ('В','D'), ('А','F'), ('П','G'), ('Р','H'), ('О','J'), ('Л','K'),
     ('Д','L'), ('Ж',':'), ('Є','"'), ('Я','Z'), ('Ч','X'), ('С','C'), ('М','V'), ('И','B'), ('Т','N'), ('Ь','M'),
@@ -74,12 +91,70 @@ pub fn convert_text(text: &str, to_ua: bool) -> String {
     text.chars().map(|c| map.get(&c).copied().unwrap_or(c)).collect()
 }
 
-pub fn detect_conversion_direction(text: &str) -> bool {
+/// Визначає напрямок конвертації для виділеного тексту.
+/// `Some(true)` — латиниця → UA, `Some(false)` — кирилиця → EN.
+/// `None` — у тексті немає жодної літери (порожньо, цифри, символи):
+/// конвертувати нічого, напрямок вибирати навмання не можна.
+pub fn detect_conversion_direction(text: &str) -> Option<bool> {
     let mut latin = 0usize;
     let mut cyrillic = 0usize;
     for c in text.chars() {
-        if c.is_ascii_alphabetic() { latin += 1; } 
-        else if c.is_alphabetic() { cyrillic += 1; }
+        if c.is_ascii_alphabetic() {
+            latin += 1;
+        } else if c.is_alphabetic() {
+            cyrillic += 1;
+        }
     }
-    latin >= cyrillic
+    if latin == 0 && cyrillic == 0 {
+        return None;
+    }
+    Some(latin >= cyrillic)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn en_to_ua_basic() {
+        assert_eq!(convert_text("ghbdsn", true), "привіт");
+    }
+
+    #[test]
+    fn ua_to_en_basic() {
+        assert_eq!(convert_text("привіт", false), "ghbdsn");
+    }
+
+    #[test]
+    fn roundtrip_letters() {
+        let s = "Ghbdsn? Vbh";
+        let ua = convert_text(s, true);
+        assert_eq!(convert_text(&ua, false), s);
+    }
+
+    #[test]
+    fn ghe_upturn_supported() {
+        assert_eq!(convert_text("\\", true), "ґ");
+        assert_eq!(convert_text("|", true), "Ґ");
+        assert_eq!(convert_text("ґ", false), "\\");
+        assert_eq!(convert_text("Ґ", false), "|");
+    }
+
+    #[test]
+    fn tilde_maps_to_hryvnia() {
+        assert_eq!(convert_text("~", true), "₴");
+        assert_eq!(convert_text("₴", false), "~");
+    }
+
+    #[test]
+    fn direction_detects_script() {
+        assert_eq!(detect_conversion_direction("ghbdtn"), Some(true));
+        assert_eq!(detect_conversion_direction("привіт"), Some(false));
+    }
+
+    #[test]
+    fn direction_none_without_letters() {
+        assert_eq!(detect_conversion_direction(""), None);
+        assert_eq!(detect_conversion_direction("12345 !?"), None);
+    }
 }

@@ -6,19 +6,96 @@ pub struct Config {
     pub current_lang: String,
     #[serde(default)]
     pub auto_start: bool,
-    #[serde(default)]
-    pub remap_capslock: bool,
+    /// CapsLock як перемикач через клавіатурний хук (без адміна й перезавантаження).
+    /// `alias` — старі конфіги мали ключ `remap_capslock` (Scancode Map).
+    #[serde(default = "default_capslock_hook", alias = "remap_capslock")]
+    pub capslock_hook: bool,
     #[serde(default = "default_sound_enabled")]
     pub sound_enabled: bool,
 }
 
 fn default_lang() -> String { "EN".into() }
 fn default_sound_enabled() -> bool { true }
+fn default_capslock_hook() -> bool { true }
+
+/// Каталог для конфігу й логів: %APPDATA%\uk-switcher (не поруч з exe).
+/// Поруч з exe писати не можна: у Program Files запис заборонено, а
+/// помилки запису раніше тихо ігнорувалися — налаштування не зберігалися.
+pub fn config_dir() -> std::path::PathBuf {
+    dirs::config_dir()
+        .unwrap_or_else(std::env::temp_dir)
+        .join("uk-switcher")
+}
+
+pub fn config_path() -> std::path::PathBuf {
+    config_dir().join("config.json")
+}
 
 pub fn save_config(config: &Config) -> std::io::Result<()> {
-    let path = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|p| p.join("config.json")))
-        .unwrap_or_else(|| dirs::config_dir().unwrap().join("uk-switcher/config.json"));
-    fs::write(path, serde_json::to_string_pretty(config)?)
+    let dir = config_dir();
+    fs::create_dir_all(&dir)?;
+    fs::write(dir.join("config.json"), serde_json::to_string_pretty(config)?)
+}
+
+/// Старе розташування конфіга: поруч з exe (так робила версія 0.2.x).
+/// Потрібне лише для одноразової міграції налаштувань.
+pub fn legacy_config_path() -> Option<std::path::PathBuf> {
+    std::env::current_exe()
+        .ok()?
+        .parent()
+        .map(|p| p.join("config.json"))
+}
+
+/// Читає конфіг: спочатку нове місце, потім старе (поруч з exe).
+/// Якщо знайдено тільки старий — переносить його в %APPDATA%, щоб налаштування
+/// (автозапуск, звук) не скинулися в дефолти після оновлення.
+/// Повертає (конфіг, чи був битий файл).
+pub fn load_config() -> (Config, bool) {
+    let default_config = || Config {
+        current_lang: default_lang(),
+        auto_start: false,
+        capslock_hook: default_capslock_hook(),
+        sound_enabled: default_sound_enabled(),
+    };
+
+    let new_path = config_path();
+    if let Ok(bytes) = fs::read(&new_path) {
+        match serde_json::from_slice::<Config>(&bytes) {
+            Ok(cfg) => return (cfg, false),
+            Err(e) => {
+                crate::logging::log_error(&format!(
+                    "Не вдалося прочитати конфіг {}: {e}",
+                    new_path.display()
+                ));
+                return (default_config(), true);
+            }
+        }
+    }
+
+    // Нового конфіга немає — пробуємо старий (поруч з exe).
+    if let Some(old_path) = legacy_config_path() {
+        if let Ok(bytes) = fs::read(&old_path) {
+            match serde_json::from_slice::<Config>(&bytes) {
+                Ok(cfg) => {
+                    // Переносимо в нове місце, щоб наступний запуск уже читав його.
+                    if let Err(e) = save_config(&cfg) {
+                        crate::logging::log_error(&format!(
+                            "Не вдалося перенести старий конфіг {}: {e}",
+                            old_path.display()
+                        ));
+                    }
+                    return (cfg, false);
+                }
+                Err(e) => {
+                    crate::logging::log_error(&format!(
+                        "Старий конфіг {} пошкоджений: {e}",
+                        old_path.display()
+                    ));
+                    return (default_config(), true);
+                }
+            }
+        }
+    }
+
+    (default_config(), false)
 }

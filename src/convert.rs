@@ -6,8 +6,28 @@ use std::{thread, time};
 use windows::Win32::Media::Audio::{PlaySoundW, SND_MEMORY, SND_ASYNC};
 
 use crate::state::{LastConversion, lock_state};
-use crate::config::{Config, save_config};
-use crate::layout::{get_current_os_lang, switch_system_layout_silent, convert_text, detect_conversion_direction};
+use crate::config::Config;
+use crate::layout::{current_lang, switch_system_layout_silent, convert_text, detect_conversion_direction};
+
+/// Що було в буфері обміну до конвертації.
+/// `Unknown` — прочитати не вдалося (наприклад, там зображення або файли):
+/// такий буфер НЕ чіпаємо, інакше він буде стертий.
+enum SavedClipboard {
+    Text(String),
+    Empty,
+    Unknown,
+}
+
+/// Відновлює буфер одразу після читання виділення (синхронно).
+/// Раніше це робив фоновий потік із затримкою 450 мс — він міг перезаписати
+/// щойно вставлений текст наступного натискання.
+fn restore_clipboard(clipboard: &mut Clipboard, saved: SavedClipboard) {
+    match saved {
+        SavedClipboard::Text(text) => { let _ = safe_set_clipboard(clipboard, &text); }
+        SavedClipboard::Empty => { let _ = clipboard.clear(); }
+        SavedClipboard::Unknown => {}
+    }
+}
 
 pub fn play_switch_sound(config: &Config) {
     if config.sound_enabled {
@@ -47,18 +67,6 @@ fn safe_get_clipboard(clipboard: &mut Clipboard) -> Option<String> {
     None
 }
 
-fn spawn_clipboard_restore(saved: Option<String>) {
-    thread::spawn(move || {
-        thread::sleep(time::Duration::from_millis(450));
-        if let Ok(mut cb) = Clipboard::new() {
-            match saved {
-                Some(text) => { let _ = safe_set_clipboard(&mut cb, &text); }
-                None => { let _ = cb.clear(); }
-            }
-        }
-    });
-}
-
 pub fn toggle_layout_only(
     config: &mut Config,
     tray: &mut tray_icon::TrayIcon,
@@ -66,32 +74,32 @@ pub fn toggle_layout_only(
     icon_ua: &Icon,
 ) -> anyhow::Result<()> {
     lock_state().last_conversion = None; // Скидаємо луп при ручному перемиканні
-    config.current_lang = get_current_os_lang();
-    config.current_lang = if config.current_lang == "EN" { "UA" } else { "EN" }.to_string();
+    let Some(os_lang) = current_lang() else {
+        // Активна розкладка не EN/UA — перемикати нічого, не вгадуємо.
+        return Ok(());
+    };
+    config.current_lang = if os_lang == "EN" { "UA" } else { "EN" }.to_string();
     switch_system_layout_silent(&config.current_lang);
     play_switch_sound(config);
     let _ = tray.set_icon(Some(if config.current_lang == "EN" { icon_en.clone() } else { icon_ua.clone() }));
     let _ = tray.set_tooltip(Some(&format!("UK Switcher — {}", config.current_lang)));
-    let _ = save_config(config);
     Ok(())
 }
 
+/// Видаляє `chars_to_delete` символів і друкує новий текст через SendInput (Unicode).
+/// Буфер обміну не чіпаємо: не псується історія Win+V і не плутаються термінали.
 fn replace_text_direct(
     enigo: &mut Enigo,
     text_to_type: &str,
     chars_to_delete: usize,
 ) -> anyhow::Result<()> {
     for _ in 0..chars_to_delete {
-        enigo.key(Key::Backspace, enigo::Direction::Press)?;
-        thread::sleep(time::Duration::from_millis(10));
-        enigo.key(Key::Backspace, enigo::Direction::Release)?;
-        thread::sleep(time::Duration::from_millis(10));
+        enigo.key(Key::Backspace, enigo::Direction::Click)?;
+        thread::sleep(time::Duration::from_millis(8));
     }
-    // Збільшена пауза для повільних вікон
-    thread::sleep(time::Duration::from_millis(50));
-
-    // Надійне введення тексту через вбудований метод enigo
+    thread::sleep(time::Duration::from_millis(15));
     enigo.text(text_to_type)?;
+    thread::sleep(time::Duration::from_millis(15));
     Ok(())
 }
 
@@ -105,7 +113,6 @@ fn finalize_conversion(
     play_switch_sound(config);
     let _ = tray.set_icon(Some(if config.current_lang == "EN" { icon_en.clone() } else { icon_ua.clone() }));
     let _ = tray.set_tooltip(Some(&format!("UK Switcher — {}", config.current_lang)));
-    let _ = save_config(config);
     thread::sleep(time::Duration::from_millis(50));
     Ok(())
 }
@@ -120,18 +127,50 @@ pub fn toggle_and_convert(
 ) -> anyhow::Result<()> {
     // SAFETY: Використовуємо GetAsyncKeyState для перевірки стану фізичної клавіші F24 (0x87).
     // Чекаємо, поки користувач її відпустить, щоб уникнути конфліктів при симуляції натискань.
+    // ЛІМІТ: якщо клавіша «залипла» (keyup не дійшов), не виснемо назавжди —
+    // інакше головний цикл перестане реагувати на трей і меню.
+    const MAX_WAIT_MS: u64 = 500;
+    let wait_start = time::Instant::now();
     unsafe {
         while windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(0x87) < 0 {
+            if wait_start.elapsed() >= time::Duration::from_millis(MAX_WAIT_MS) {
+                crate::logging::log_error("F24 не відпущена за 500 мс — продовжуємо");
+                break;
+            }
             thread::sleep(time::Duration::from_millis(10));
         }
     }
 
-    let original_os_lang = get_current_os_lang();
-    let last_word_data = get_last_word_from_buffer();
+    // На непідтримуваній розкладці (не EN і не UA) нічого не конвертуємо:
+    // раніше будь-яка третя розкладка вважалася "EN" і перетворювалася навмання.
+    let Some(original_os_lang) = current_lang() else {
+        return Ok(());
+    };
     let last_conv = lock_state().last_conversion.clone();
 
-    // Сценарій 1: Конвертація нового слова з буфера
-    if let Some((word, delete_count)) = last_word_data {
+    // Сценарій 1: Зациклення (Loop). LAST_CONVERSION живе лише доти, доки після конвертації
+    // нічого не набрано/не натиснуто, тож повторне натискання повертає все як було.
+    // Лупу перевіряємо ПЕРЕД буфером: інакше після конвертації слово з буфера знову
+    // конвертувалося б як нове, а не поверталося назад.
+    if let Some(last) = last_conv {
+        let to_ua = !last.converted_to_ua;
+        let converted = convert_text(&last.pasted_text, to_ua);
+        let delete_count = last.pasted_text.chars().count();
+
+        replace_text_direct(enigo, &converted, delete_count).context("Помилка під час прямої заміни тексту циклічного повтору")?;
+
+        lock_state().last_conversion = Some(LastConversion {
+            pasted_text: converted,
+            converted_to_ua: to_ua,
+        });
+
+        config.current_lang = if to_ua { "UA" } else { "EN" }.to_string();
+        finalize_conversion(config, tray, icon_en, icon_ua)?;
+        return Ok(());
+    }
+
+    // Сценарій 2: Конвертація нового слова з буфера
+    if let Some((word, delete_count)) = get_last_word_from_buffer() {
         if !word.is_empty() {
             let to_ua = original_os_lang == "EN";
             let mut converted = convert_text(&word, to_ua);
@@ -154,9 +193,15 @@ pub fn toggle_and_convert(
         }
     }
 
-    // Сценарій 2: Конвертація виділеного тексту (перевіряємо перед лупом!)
+    // Сценарій 3: Конвертація виділеного тексту. Буфер обміну потрібен лише тут,
+    // щоб прочитати виділене (Ctrl+Insert); результат друкуємо поверх виділення,
+    // а вміст буфера одразу відновлюємо.
     let marker = "___UK_SWITCHER_EMPTY_MARKER___";
-    let saved_clipboard = safe_get_clipboard(clipboard).filter(|s| !s.is_empty());
+    let saved_clipboard = match safe_get_clipboard(clipboard) {
+        Some(text) if text.is_empty() => SavedClipboard::Empty,
+        Some(text) => SavedClipboard::Text(text),
+        None => SavedClipboard::Unknown,
+    };
 
     let mut selection_handled = false;
 
@@ -165,63 +210,37 @@ pub fn toggle_and_convert(
         thread::sleep(time::Duration::from_millis(15));
 
         enigo.key(Key::Control, enigo::Direction::Press)?;
-        enigo.key(Key::C, enigo::Direction::Press)?;
-        thread::sleep(time::Duration::from_millis(5));
-        enigo.key(Key::C, enigo::Direction::Release)?;
+        enigo.key(Key::Insert, enigo::Direction::Click)?;
         enigo.key(Key::Control, enigo::Direction::Release)?;
-        thread::sleep(time::Duration::from_millis(50)); // Збільшена пауза
+        thread::sleep(time::Duration::from_millis(40));
 
         let copied_text = safe_get_clipboard(clipboard).unwrap_or_default();
+        restore_clipboard(clipboard, saved_clipboard);
 
-        if !copied_text.is_empty() && copied_text != marker {
-            let cleaned_text = copied_text.trim_end_matches(|c| c == '\r' || c == '\n').to_string();
-            let to_ua = detect_conversion_direction(&cleaned_text);
+        let cleaned_text = copied_text.trim_end_matches(['\r', '\n']).to_string();
+        let direction = if copied_text.is_empty() || copied_text == marker {
+            None
+        } else {
+            detect_conversion_direction(&cleaned_text)
+        };
+
+        if let Some(to_ua) = direction {
             let converted = convert_text(&cleaned_text, to_ua);
 
-            if safe_set_clipboard(clipboard, &converted) {
-                thread::sleep(time::Duration::from_millis(20)); // Пауза для оновлення clipboard в ОС
+            // Виділення ще активне: друк замінює його, видаляти нічого не треба
+            replace_text_direct(enigo, &converted, 0)?;
 
-                enigo.key(Key::Control, enigo::Direction::Press)?;
-                enigo.key(Key::V, enigo::Direction::Press)?;
-                thread::sleep(time::Duration::from_millis(5));
-                enigo.key(Key::V, enigo::Direction::Release)?;
-                enigo.key(Key::Control, enigo::Direction::Release)?;
-                thread::sleep(time::Duration::from_millis(25));
+            lock_state().last_conversion = Some(LastConversion {
+                pasted_text: converted,
+                converted_to_ua: to_ua,
+            });
 
-                lock_state().last_conversion = Some(LastConversion {
-                    pasted_text: converted,
-                    converted_to_ua: to_ua,
-                });
-
-                config.current_lang = if to_ua { "UA" } else { "EN" }.to_string();
-                selection_handled = true;
-            }
+            config.current_lang = if to_ua { "UA" } else { "EN" }.to_string();
+            selection_handled = true;
         }
     }
 
     if selection_handled {
-        spawn_clipboard_restore(saved_clipboard);
-        finalize_conversion(config, tray, icon_en, icon_ua)?;
-        return Ok(());
-    }
-
-    // Відновлюємо clipboard, бо виділення не знайдено
-    spawn_clipboard_restore(saved_clipboard);
-
-    // Сценарій 3: Зациклення (Loop) останньої конвертації (тільки якщо нічого не виділено)
-    if let Some(last) = last_conv {
-        let to_ua = !last.converted_to_ua;
-        let converted = convert_text(&last.pasted_text, to_ua);
-        let delete_count = last.pasted_text.chars().count();
-
-        replace_text_direct(enigo, &converted, delete_count).context("Помилка під час прямої заміни тексту циклічного повтору")?;
-
-        lock_state().last_conversion = Some(LastConversion {
-            pasted_text: converted,
-            converted_to_ua: to_ua,
-        });
-
-        config.current_lang = if to_ua { "UA" } else { "EN" }.to_string();
         finalize_conversion(config, tray, icon_en, icon_ua)?;
         return Ok(());
     }

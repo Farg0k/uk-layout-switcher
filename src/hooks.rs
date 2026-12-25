@@ -3,7 +3,7 @@ use crate::state::{lock_state, send_user_event, UserEvent, CAPS_HOOK_ENABLED, MA
 use std::sync::atomic::{AtomicBool, Ordering};
 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, VK_CAPITAL, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
+    GetAsyncKeyState, GetKeyState, VK_CAPITAL, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, HC_ACTION, KBDLLHOOKSTRUCT, LLKHF_INJECTED, WM_KEYDOWN, WM_KEYUP,
@@ -40,12 +40,32 @@ pub fn caps_action(
 }
 
 /// Чи CapsLock зараз «увімкнений» (великі літери).
-/// `GetAsyncKeyState` читає актуальний глобальний стан; `GetKeyState` з хука
-/// може віддавати застарілий (він оновлюється лише при обробці черги потоку,
-/// а хук виконується до цього). Молодший біт — стан перемикача.
+///
+/// Стан перемикача ведемо самі. `GetAsyncKeyState` для цього не годиться: його молодший біт —
+/// «клавішу натискали після попереднього виклику», а не стан перемикача (документація радить
+/// на нього не покладатися). `GetKeyState` з хука може віддавати застарілий стан: він
+/// оновлюється лише при обробці черги потоку, а хук виконується раніше. Тому читаємо стан
+/// один раз при старті (`init_caps_state`) і далі повторюємо за кожним натисканням CapsLock.
+static CAPS_ON: AtomicBool = AtomicBool::new(false);
+
+/// Початковий стан перемикача CapsLock. Викликати один раз на старті з головного потоку.
+pub fn init_caps_state() {
+    // SAFETY: GetKeyState — штатний Win32 виклик, без побічних ефектів.
+    let on = unsafe { GetKeyState(VK_CAPITAL.0 as i32) } & 1 != 0;
+    CAPS_ON.store(on, Ordering::SeqCst);
+}
+
+/// Стан перемикача після натискання CapsLock. Автоповтор (клавішу тримають) не перемикає.
+pub fn caps_state_after_keydown(on: bool, key_already_down: bool) -> bool {
+    if key_already_down {
+        on
+    } else {
+        !on
+    }
+}
+
 fn caps_lock_on() -> bool {
-    // SAFETY: GetAsyncKeyState — штатний Win32 виклик, без побічних ефектів.
-    unsafe { GetAsyncKeyState(VK_CAPITAL.0 as i32) & 1 != 0 }
+    CAPS_ON.load(Ordering::SeqCst)
 }
 
 /// Прапорець «CapsLock уже натиснута»: без нього автоповтор клавіші
@@ -154,6 +174,10 @@ pub unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: L
         // інакше наша ж емуляція вводу потрапляла б у буфер і псувала його.
         let injected = kb.flags.contains(LLKHF_INJECTED);
         if injected {
+            // Чужа емуляція CapsLock теж перемикає справжній стан: враховуємо його.
+            if vk_code == VK_CAPITAL.0 as u32 && (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) {
+                CAPS_ON.fetch_xor(true, Ordering::SeqCst);
+            }
             return CallNextHookEx(None, code, wparam, lparam);
         }
 
@@ -185,6 +209,14 @@ pub unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: L
                 }
             }
             return LRESULT(1);
+        }
+
+        // CapsLock пропущено до системи (Shift+CapsLock, перемикач вимкнено, іде конвертація):
+        // справжній стан перемикається, повторюємо це у власному стані.
+        if vk_code == VK_CAPITAL.0 as u32 && (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) {
+            let already_down = CAPS_KEY_DOWN.swap(true, Ordering::SeqCst);
+            let on = caps_state_after_keydown(CAPS_ON.load(Ordering::SeqCst), already_down);
+            CAPS_ON.store(on, Ordering::SeqCst);
         }
 
         if msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN {
@@ -346,6 +378,15 @@ mod tests {
                 "vk {vk:#X}"
             );
         }
+    }
+
+    #[test]
+    fn caps_state_follows_physical_toggles() {
+        // Перше натискання перемикає, автоповтор — ні, наступне натискання — знову перемикає.
+        assert!(caps_state_after_keydown(false, false));
+        assert!(caps_state_after_keydown(true, true));
+        assert!(!caps_state_after_keydown(true, false));
+        assert!(!caps_state_after_keydown(false, true));
     }
 
     #[test]

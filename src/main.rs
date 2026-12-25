@@ -30,7 +30,7 @@ use tray_icon::{
     Icon, MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent,
 };
 
-use windows::Win32::Foundation::GetLastError;
+use windows::Win32::Foundation::{CloseHandle, GetLastError};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -56,12 +56,26 @@ fn main() -> anyhow::Result<()> {
     // Код 183 (ERROR_ALREADY_EXISTS) означає, що інший екземпляр вже запущено.
     // Хендл тримаємо в змінній до кінця роботи: покладатися на те, що windows 0.58
     // не закриває HANDLE при drop, небезпечно — якщо колись закриє, м'ютекс зникне.
+    // Після автооновлення (`--restarted`) старий процес ще може тримати м'ютекс кілька
+    // десятків мс: чекаємо до 3 с, а не виходимо одразу, інакше програма зникла б після оновлення.
+    let restarted = std::env::args().any(|a| a == "--restarted");
     let _mutex = unsafe {
-        let h = CreateMutexW(None, false, windows::core::w!("Local\\UK_Switcher_Mutex"));
-        if GetLastError().0 == 183 {
-            std::process::exit(0);
+        let mut attempts = 0;
+        loop {
+            let h = CreateMutexW(None, false, windows::core::w!("Local\\UK_Switcher_Mutex"));
+            if GetLastError().0 != 183 {
+                break h;
+            }
+            // Це хендл на чужий м'ютекс: закриваємо його перед наступною спробою.
+            if let Ok(existing) = h {
+                let _ = CloseHandle(existing);
+            }
+            attempts += 1;
+            if !restarted || attempts > 30 {
+                std::process::exit(0);
+            }
+            std::thread::sleep(time::Duration::from_millis(100));
         }
-        h
     };
     let _ = &_mutex;
 
@@ -121,8 +135,9 @@ fn main() -> anyhow::Result<()> {
 
     // Автоперевірка оновлень при старті — у фоні, щоб не гальмувати запуск.
     // Тільки в релізній збірці: dev-збірка не має сама себе підміняти.
+    // Вмикається/вимикається в меню трею («Перевіряти оновлення»).
     #[cfg(not(debug_assertions))]
-    {
+    if config.auto_check_updates {
         let skipped = config.skipped_version.clone();
         std::thread::spawn(move || {
             if let Err(e) = update::check_and_apply(APP_VERSION, &skipped, false) {
@@ -200,6 +215,12 @@ fn main() -> anyhow::Result<()> {
         config.capslock_hook,
         None,
     );
+    let auto_check_item = CheckMenuItem::new(
+        "Перевіряти оновлення при старті",
+        true,
+        config.auto_check_updates,
+        None,
+    );
     let update_item = MenuItem::new("Перевірити оновлення", true, None);
     let quit_item = MenuItem::new("Вийти", true, None);
 
@@ -208,6 +229,7 @@ fn main() -> anyhow::Result<()> {
     tray_menu.append(&auto_start_item)?;
     tray_menu.append(&sound_item)?;
     tray_menu.append(&remap_item)?;
+    tray_menu.append(&auto_check_item)?;
     tray_menu.append(&update_item)?;
     tray_menu.append(&quit_item)?;
 
@@ -231,6 +253,7 @@ fn main() -> anyhow::Result<()> {
     let sound_id = sound_item.id().clone();
     let remap_id = remap_item.id().clone();
     let update_id = update_item.id().clone();
+    let auto_check_id = auto_check_item.id().clone();
 
     const DEBOUNCE_MS: u64 = 300;
     const POLL_MS: u64 = 500;
@@ -363,6 +386,12 @@ fn main() -> anyhow::Result<()> {
                     if let Err(e) = config::save_config(&config) {
                         log_error(&format!("Не вдалося зберегти конфіг: {e}"));
                     }
+                } else if event.id == auto_check_id {
+                    config.auto_check_updates = !config.auto_check_updates;
+                    auto_check_item.set_checked(config.auto_check_updates);
+                    if let Err(e) = config::save_config(&config) {
+                        log_error(&format!("Не вдалося зберегти конфіг: {e}"));
+                    }
                 } else if event.id == update_id {
                     // Перевірка й завантаження блокують потік: робимо це поза головним циклом,
                     // щоб трей не зависав на час мережі.
@@ -372,14 +401,18 @@ fn main() -> anyhow::Result<()> {
                             Ok(Some(tag)) => {
                                 log_error(&format!("Оновлення до {tag} встановлено, перезапуск"));
                             }
-                            Ok(None) => {
-                                log_error("Оновлень немає або користувач відмовився");
-                            }
+                            Ok(None) => {}
                             Err(e) => {
                                 log_error(&format!("Помилка оновлення: {e}"));
                             }
                         }
                     });
+                }
+            }
+            UserEvent::SkippedVersion(tag) => {
+                config.skipped_version = tag;
+                if let Err(e) = config::save_config(&config) {
+                    log_error(&format!("Не вдалося зберегти конфіг: {e}"));
                 }
             }
             _ => {}

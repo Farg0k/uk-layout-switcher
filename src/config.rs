@@ -15,6 +15,9 @@ pub struct Config {
     /// Версія, яку користувач пропустив у запиті про оновлення (наприклад, "v0.4.1").
     #[serde(default)]
     pub skipped_version: String,
+    /// Автоперевірка оновлень при старті. Вимкнув — перевіряти можна вручну з меню.
+    #[serde(default = "default_auto_check")]
+    pub auto_check_updates: bool,
 }
 
 fn default_lang() -> String {
@@ -24,6 +27,9 @@ fn default_sound_enabled() -> bool {
     true
 }
 fn default_capslock_hook() -> bool {
+    true
+}
+fn default_auto_check() -> bool {
     true
 }
 
@@ -49,14 +55,6 @@ pub fn save_config(config: &Config) -> std::io::Result<()> {
     )
 }
 
-/// Запам'ятовує версію, яку користувач попросив пропустити.
-/// Читаємо конфіг з диска, щоб не затерти інші поля, що їх міг змінити головний цикл.
-pub fn set_skipped_version(tag: &str) -> std::io::Result<()> {
-    let (mut cfg, _) = load_config();
-    cfg.skipped_version = tag.to_string();
-    save_config(&cfg)
-}
-
 /// Старе розташування конфіга: поруч з exe (так робила версія 0.2.x).
 /// Потрібне лише для одноразової міграції налаштувань.
 pub fn legacy_config_path() -> Option<std::path::PathBuf> {
@@ -77,6 +75,7 @@ pub fn load_config() -> (Config, bool) {
         capslock_hook: default_capslock_hook(),
         sound_enabled: default_sound_enabled(),
         skipped_version: String::new(),
+        auto_check_updates: default_auto_check(),
     };
 
     let new_path = config_path();

@@ -1,6 +1,6 @@
 [package]
 name = "uk-layout-switcher"
-version = "0.4.4"
+version = "0.5.0"
 edition = "2021"
 rust-version = "1.85"
 
@@ -31,6 +31,7 @@ windows = { version = "0.58", features = [
 ] }
 ureq = "3.2.1"
 sha2 = "0.10.9"
+ed25519-dalek = "3.0.0"
 
 [build-dependencies]
 winres = "0.1"
@@ -41,6 +42,7 @@ lto = true
 codegen-units = 1
 panic = "abort"
 strip = true
+
 
 
 

@@ -47,6 +47,9 @@ pub enum UserEvent {
     Tray(tray_icon::TrayIconEvent),
     Menu(tray_icon::menu::MenuEvent),
     CapsTrigger,
+    /// Користувач натиснув «пропустити цю версію»: зберігає головний цикл, бо тільки в нього
+    /// актуальний `Config` (запис з іншого потоку затирався б наступним збереженням).
+    SkippedVersion(String),
 }
 
 /// Проксі циклу подій. Хук CapsLock і обробники бібліотек шлють сюди події,

@@ -3,7 +3,7 @@ use crate::state::{lock_state, send_user_event, UserEvent, CAPS_HOOK_ENABLED, MA
 use std::sync::atomic::{AtomicBool, Ordering};
 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, GetKeyState, VK_CAPITAL, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
+    GetAsyncKeyState, VK_CAPITAL, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, HC_ACTION, KBDLLHOOKSTRUCT, LLKHF_INJECTED, WM_KEYDOWN, WM_KEYUP,
@@ -39,11 +39,13 @@ pub fn caps_action(
     }
 }
 
-/// Чи CapsLock зараз «увімкнений» (великі літери). `GetKeyState` повертає
-/// молодший біт як стан перемикача.
+/// Чи CapsLock зараз «увімкнений» (великі літери).
+/// `GetAsyncKeyState` читає актуальний глобальний стан; `GetKeyState` з хука
+/// може віддавати застарілий (він оновлюється лише при обробці черги потоку,
+/// а хук виконується до цього). Молодший біт — стан перемикача.
 fn caps_lock_on() -> bool {
-    // SAFETY: GetKeyState — штатний Win32 виклик, без побічних ефектів.
-    unsafe { GetKeyState(VK_CAPITAL.0 as i32) & 1 != 0 }
+    // SAFETY: GetAsyncKeyState — штатний Win32 виклик, без побічних ефектів.
+    unsafe { GetAsyncKeyState(VK_CAPITAL.0 as i32) & 1 != 0 }
 }
 
 /// Прапорець «CapsLock уже натиснута»: без нього автоповтор клавіші
@@ -123,8 +125,19 @@ pub fn key_action(vk: u32, shift: bool, caps: bool) -> KeyAction {
         // Numpad цифри
         0x60..=0x69 => KeyAction::Push(((vk - 0x60) as u8 + b'0') as char),
 
-        // Модифікатори та службові клавіші: самі по собі символу не друкують
-        0x10..=0x12 | 0x5B | 0x5C | 0xA0..=0xA5 | 0x14 | 0x90 | 0x91 => KeyAction::Ignore,
+        // Модифікатори та службові клавіші: самі по собі символу не друкують.
+        // 0x7C..=0x87 — F13–F24: F24 є хоткеєм перемикача, і хук бачить його РАНІШЕ, ніж
+        // хоткей дійде до головного циклу. Якби F24 скидала буфер, слово вже не конвертувалося б.
+        // 0xA6..=0xB7 — браузерні/медіа/гучність/запуск програм: символів не друкують.
+        0x10..=0x12
+        | 0x5B
+        | 0x5C
+        | 0xA0..=0xA5
+        | 0x14
+        | 0x90
+        | 0x91
+        | 0x7C..=0x87
+        | 0xA6..=0xB7 => KeyAction::Ignore,
 
         // Невідома клавіша: може надрукувати символ — очищаємо буфер
         _ => KeyAction::Clear,
@@ -333,6 +346,14 @@ mod tests {
                 "vk {vk:#X}"
             );
         }
+    }
+
+    #[test]
+    fn f24_hotkey_and_media_keys_keep_the_buffer() {
+        // F24 (0x87) — хоткей перемикача: хук бачить його до конвертації.
+        assert_eq!(key_action(0x87, false, false), KeyAction::Ignore);
+        assert_eq!(key_action(0x7C, false, false), KeyAction::Ignore); // F13
+        assert_eq!(key_action(0xAF, false, false), KeyAction::Ignore); // гучність +
     }
 
     #[test]

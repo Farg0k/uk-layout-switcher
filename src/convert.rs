@@ -1,9 +1,10 @@
 use anyhow::Context;
-use arboard::Clipboard;
+use arboard::{Clipboard, ImageData};
 use enigo::{Enigo, Key, Keyboard};
 use std::{thread, time};
 use tray_icon::Icon;
 use windows::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_MEMORY};
+use windows::Win32::System::DataExchange::CountClipboardFormats;
 
 use crate::config::Config;
 use crate::layout::{
@@ -13,10 +14,12 @@ use crate::layout::{
 use crate::state::{lock_state, LastConversion};
 
 /// Що було в буфері обміну до конвертації.
-/// `Unknown` — прочитати не вдалося (наприклад, там зображення або файли):
-/// такий буфер НЕ чіпаємо, інакше він буде стертий.
+/// Конвертація виділення ЗАВЖДИ працює: щоб прочитати виділене, ми тимчасово користуємося
+/// буфером. Текст і зображення після цього відновлюються. `Unknown` — там було щось інше
+/// (файли, HTML тощо): відновити нічого не вдається, лишається скопований виділений текст.
 enum SavedClipboard {
     Text(String),
+    Image(ImageData<'static>),
     Empty,
     Unknown,
 }
@@ -28,6 +31,9 @@ fn restore_clipboard(clipboard: &mut Clipboard, saved: SavedClipboard) {
     match saved {
         SavedClipboard::Text(text) => {
             let _ = safe_set_clipboard(clipboard, &text);
+        }
+        SavedClipboard::Image(image) => {
+            let _ = clipboard.set_image(image);
         }
         SavedClipboard::Empty => {
             let _ = clipboard.clear();
@@ -62,6 +68,15 @@ fn safe_set_clipboard(clipboard: &mut Clipboard, text: &str) -> bool {
         thread::sleep(time::Duration::from_millis(15));
     }
     false
+}
+
+/// Чи буфер обміну зовсім порожній (жодного формату).
+/// `arboard::get_text` повертає однакову помилку `ContentNotAvailable` і для порожнього буфера,
+/// і для буфера з не-текстом, тому розрізняти їх за помилкою не можна.
+/// `CountClipboardFormats` не потребує відкривати буфер і не блокується іншими програмами.
+fn clipboard_is_empty() -> bool {
+    // SAFETY: CountClipboardFormats — штатний Win32 виклик без аргументів і побічних ефектів.
+    unsafe { CountClipboardFormats() == 0 }
 }
 
 fn safe_get_clipboard(clipboard: &mut Clipboard) -> Option<String> {
@@ -217,19 +232,23 @@ pub fn toggle_and_convert(
     // щоб прочитати виділене (Ctrl+Insert); результат друкуємо поверх виділення,
     // а вміст буфера одразу відновлюємо.
     let marker = "___UK_SWITCHER_EMPTY_MARKER___";
-    let saved_clipboard = match safe_get_clipboard(clipboard) {
-        Some(text) if text.is_empty() => SavedClipboard::Empty,
-        Some(text) => SavedClipboard::Text(text),
-        None => SavedClipboard::Unknown,
+    let saved_clipboard = if clipboard_is_empty() {
+        SavedClipboard::Empty
+    } else {
+        match safe_get_clipboard(clipboard) {
+            Some(text) if text.is_empty() => SavedClipboard::Empty,
+            Some(text) => SavedClipboard::Text(text),
+            None => match clipboard.get_image() {
+                Ok(image) => SavedClipboard::Image(image),
+                Err(_) => SavedClipboard::Unknown,
+            },
+        }
     };
 
     let mut selection_handled = false;
 
     // Якщо не вдалося записати маркер — вважаємо, що буфер заблоковано і переходимо до наступних сценаріїв
-    // Якщо в буфері не текст (зображення, файли), маркер затер би його без шансу відновити —
-    // тоді виділення не читаємо, а просто перемикаємо розкладку (сценарій 4).
-    if !matches!(saved_clipboard, SavedClipboard::Unknown) && safe_set_clipboard(clipboard, marker)
-    {
+    if safe_set_clipboard(clipboard, marker) {
         thread::sleep(time::Duration::from_millis(15));
 
         enigo.key(Key::Control, enigo::Direction::Press)?;

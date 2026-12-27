@@ -1,6 +1,6 @@
 [package]
 name = "uk-layout-switcher"
-version = "0.5.1"
+version = "0.5.2"
 edition = "2021"
 rust-version = "1.85"
 
@@ -27,6 +27,7 @@ windows = { version = "0.58", features = [
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_Media_Audio",
     "Win32_System_Threading",
+    "Win32_System_DataExchange",
     "Win32_Security"
 ] }
 ureq = "3.2.1"
@@ -42,6 +43,7 @@ lto = true
 codegen-units = 1
 panic = "abort"
 strip = true
+
 
 
 

@@ -1,46 +1,17 @@
 use anyhow::Context;
-use arboard::{Clipboard, ImageData};
 use enigo::{Enigo, Key, Keyboard};
 use std::{thread, time};
 use tray_icon::Icon;
 use windows::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_MEMORY};
-use windows::Win32::System::DataExchange::CountClipboardFormats;
 
+use crate::clipboard;
 use crate::config::Config;
 use crate::layout::{
     convert_text, convert_typed_keys, current_lang, detect_conversion_direction,
     switch_system_layout_silent,
 };
 use crate::state::{lock_state, LastConversion};
-
-/// Що було в буфері обміну до конвертації.
-/// Конвертація виділення ЗАВЖДИ працює: щоб прочитати виділене, ми тимчасово користуємося
-/// буфером. Текст і зображення після цього відновлюються. `Unknown` — там було щось інше
-/// (файли, HTML тощо): відновити нічого не вдається, лишається скопований виділений текст.
-enum SavedClipboard {
-    Text(String),
-    Image(ImageData<'static>),
-    Empty,
-    Unknown,
-}
-
-/// Відновлює буфер одразу після читання виділення (синхронно).
-/// Раніше це робив фоновий потік із затримкою 450 мс — він міг перезаписати
-/// щойно вставлений текст наступного натискання.
-fn restore_clipboard(clipboard: &mut Clipboard, saved: SavedClipboard) {
-    match saved {
-        SavedClipboard::Text(text) => {
-            let _ = safe_set_clipboard(clipboard, &text);
-        }
-        SavedClipboard::Image(image) => {
-            let _ = clipboard.set_image(image);
-        }
-        SavedClipboard::Empty => {
-            let _ = clipboard.clear();
-        }
-        SavedClipboard::Unknown => {}
-    }
-}
+use crate::uia;
 
 pub fn play_switch_sound(config: &Config) {
     if config.sound_enabled {
@@ -58,35 +29,6 @@ pub fn play_switch_sound(config: &Config) {
             crate::logging::log_error("Не вдалося відтворити звук перемикання");
         }
     }
-}
-
-fn safe_set_clipboard(clipboard: &mut Clipboard, text: &str) -> bool {
-    for _ in 0..5 {
-        if clipboard.set_text(text).is_ok() {
-            return true;
-        }
-        thread::sleep(time::Duration::from_millis(15));
-    }
-    false
-}
-
-/// Чи буфер обміну зовсім порожній (жодного формату).
-/// `arboard::get_text` повертає однакову помилку `ContentNotAvailable` і для порожнього буфера,
-/// і для буфера з не-текстом, тому розрізняти їх за помилкою не можна.
-/// `CountClipboardFormats` не потребує відкривати буфер і не блокується іншими програмами.
-fn clipboard_is_empty() -> bool {
-    // SAFETY: CountClipboardFormats — штатний Win32 виклик без аргументів і побічних ефектів.
-    unsafe { CountClipboardFormats() == 0 }
-}
-
-fn safe_get_clipboard(clipboard: &mut Clipboard) -> Option<String> {
-    for _ in 0..5 {
-        if let Ok(text) = clipboard.get_text() {
-            return Some(text);
-        }
-        thread::sleep(time::Duration::from_millis(15));
-    }
-    None
 }
 
 pub fn toggle_layout_only(
@@ -155,7 +97,6 @@ pub fn toggle_and_convert(
     tray: &mut tray_icon::TrayIcon,
     icon_en: &Icon,
     icon_ua: &Icon,
-    clipboard: &mut Clipboard,
     enigo: &mut Enigo,
 ) -> anyhow::Result<()> {
     // SAFETY: Використовуємо GetAsyncKeyState для перевірки стану фізичної клавіші F24 (0x87).
@@ -228,45 +169,15 @@ pub fn toggle_and_convert(
         }
     }
 
-    // Сценарій 3: Конвертація виділеного тексту. Буфер обміну потрібен лише тут,
-    // щоб прочитати виділене (Ctrl+Insert); результат друкуємо поверх виділення,
-    // а вміст буфера одразу відновлюємо.
-    let marker = "___UK_SWITCHER_EMPTY_MARKER___";
-    let saved_clipboard = if clipboard_is_empty() {
-        SavedClipboard::Empty
-    } else {
-        match safe_get_clipboard(clipboard) {
-            Some(text) if text.is_empty() => SavedClipboard::Empty,
-            Some(text) => SavedClipboard::Text(text),
-            None => match clipboard.get_image() {
-                Ok(image) => SavedClipboard::Image(image),
-                Err(_) => SavedClipboard::Unknown,
-            },
-        }
-    };
+    // Сценарій 3: Конвертація виділеного тексту.
+    // Спочатку UI Automation (буфер обміну не чіпаємо взагалі), потім — буфер обміну з повним
+    // бекапом усіх форматів. Результат друкуємо поверх виділення.
+    let selected = read_selection_text(enigo)?;
 
     let mut selection_handled = false;
-
-    // Якщо не вдалося записати маркер — вважаємо, що буфер заблоковано і переходимо до наступних сценаріїв
-    if safe_set_clipboard(clipboard, marker) {
-        thread::sleep(time::Duration::from_millis(15));
-
-        enigo.key(Key::Control, enigo::Direction::Press)?;
-        enigo.key(Key::Insert, enigo::Direction::Click)?;
-        enigo.key(Key::Control, enigo::Direction::Release)?;
-        thread::sleep(time::Duration::from_millis(40));
-
-        let copied_text = safe_get_clipboard(clipboard).unwrap_or_default();
-        restore_clipboard(clipboard, saved_clipboard);
-
-        let cleaned_text = copied_text.trim_end_matches(['\r', '\n']).to_string();
-        let direction = if copied_text.is_empty() || copied_text == marker {
-            None
-        } else {
-            detect_conversion_direction(&cleaned_text)
-        };
-
-        if let Some(to_ua) = direction {
+    if let Some(text) = selected {
+        let cleaned_text = text.trim_end_matches(['\r', '\n']).to_string();
+        if let Some(to_ua) = detect_conversion_direction(&cleaned_text) {
             let converted = convert_text(&cleaned_text, to_ua);
 
             // Виділення ще активне: друк замінює його, видаляти нічого не треба
@@ -292,6 +203,46 @@ pub fn toggle_and_convert(
     lock_state().last_conversion = None;
     finalize_conversion(config, tray, icon_en, icon_ua)?;
     Ok(())
+}
+
+/// Скільки чекаємо відповіді UI Automation, перш ніж перейти на буфер обміну.
+const UIA_TIMEOUT_MS: u64 = 250;
+/// Скільки чекаємо появи скопійованого виділення. Це ж затримка перемикання розкладки, коли
+/// нічого не виділено (тоді буфер не змінюється), тому надто великим значення робити не можна.
+const COPY_TIMEOUT_MS: u64 = 300;
+
+/// Читає виділений текст: UI Automation (де можна), інакше Ctrl+Insert з повним бекапом буфера.
+/// Вміст буфера обміну після виклику такий самий, як був (окрім форматів, які не відновлюються:
+/// див. `clipboard`). `None` — нічого не виділено.
+fn read_selection_text(enigo: &mut Enigo) -> anyhow::Result<Option<String>> {
+    if uia::is_uia_allowed(&uia::foreground_class_name()) {
+        if let Some(text) = uia::selected_text(time::Duration::from_millis(UIA_TIMEOUT_MS)) {
+            return Ok(Some(text));
+        }
+    }
+
+    // Бекап ДО копіювання. Якщо буфер відкрити не вдалося, його не чіпаємо взагалі.
+    let Some(backup) = clipboard::capture() else {
+        crate::logging::log_error("Буфер обміну зайнятий: виділення не читаємо");
+        return Ok(None);
+    };
+
+    let seq_before = clipboard::sequence_number();
+    enigo.key(Key::Control, enigo::Direction::Press)?;
+    enigo.key(Key::Insert, enigo::Direction::Click)?;
+    enigo.key(Key::Control, enigo::Direction::Release)?;
+
+    // Номер версії змінився — програма щось скопіювала (немає виділення → буфер не змінювався,
+    // і відновлювати нічого не треба).
+    if !clipboard::wait_for_change(seq_before, time::Duration::from_millis(COPY_TIMEOUT_MS)) {
+        return Ok(None);
+    }
+
+    let copied = clipboard::capture().and_then(|snapshot| snapshot.text());
+    if !clipboard::restore(&backup) {
+        crate::logging::log_error("Не вдалося відновити буфер обміну");
+    }
+    Ok(copied)
 }
 
 /// Чиста функція: розбирає буфер на (останнє слово, скільки символів видалити, що лишилось).

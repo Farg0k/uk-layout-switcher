@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod clipboard;
 mod config;
 mod convert;
 mod hooks;
@@ -7,6 +8,7 @@ mod layout;
 mod logging;
 mod registry;
 mod state;
+mod uia;
 mod update;
 
 use convert::{toggle_and_convert, toggle_layout_only};
@@ -16,7 +18,6 @@ use registry::set_auto_start;
 use state::{lock_state, send_user_event, UserEvent, CAPS_HOOK_ENABLED, PROXY};
 
 use anyhow::Context;
-use arboard::Clipboard;
 use enigo::{Enigo, Settings};
 use global_hotkey::{
     hotkey::{Code, HotKey},
@@ -246,8 +247,7 @@ fn main() -> anyhow::Result<()> {
         })
         .build()?;
 
-    // Ініціалізація Clipboard та Enigo ОДИН раз — перевикористовуються при кожному натисканні F24
-    let mut clipboard = Clipboard::new().context("Не вдалося ініціалізувати Clipboard API")?;
+    // Ініціалізація Enigo ОДИН раз — перевикористовується при кожному натисканні
     let mut enigo =
         Enigo::new(&Settings::default()).context("Не вдалося ініціалізувати Enigo API")?;
 
@@ -326,14 +326,9 @@ fn main() -> anyhow::Result<()> {
                 last_action = time::Instant::now();
                 lock_state().is_converting = true;
 
-                if let Err(e) = toggle_and_convert(
-                    &mut config,
-                    &mut tray,
-                    &icon_en,
-                    &icon_ua,
-                    &mut clipboard,
-                    &mut enigo,
-                ) {
+                if let Err(e) =
+                    toggle_and_convert(&mut config, &mut tray, &icon_en, &icon_ua, &mut enigo)
+                {
                     log_error(&format!("Помилка конвертації: {:?}", e));
                 }
 
